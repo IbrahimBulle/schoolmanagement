@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "./api";
 import { FiBookOpen, FiCheck, FiClock, FiDownload, FiPlus, FiTrash2, FiUploadCloud, FiUsers } from "react-icons/fi";
 import FeeManagement from "./FeeManagement";
+import { GuardiansPage, SchoolSettingsPage, UsersPage } from "./AdminManagementPages";
 import { printBrandedReport } from "./brandedReport";
 
 const read = (row, ...keys) => {
@@ -81,7 +82,7 @@ function StateBadge({ value }) {
   );
 }
 
-export default function AdminWorkspace({ page, search = "", onNotify, school }) {
+export default function AdminWorkspace({ page, search = "", onNotify, school, onSchoolChange }) {
   const [data, setData] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -115,6 +116,9 @@ export default function AdminWorkspace({ page, search = "", onNotify, school }) 
         Academics: ["/terms", "/marks"],
         "Fees & payments": [],
         Reports: ["/students", "/teachers", "/classes", "/terms", "/marks"],
+        Guardians: [],
+        Users: [],
+        "School settings": [],
       };
       const paths = pages[page] || [];
       try {
@@ -539,6 +543,12 @@ export default function AdminWorkspace({ page, search = "", onNotify, school }) 
         onExport={exportReport}
       />
     );
+  if (page === "Guardians")
+    content = <GuardiansPage onNotify={onNotify} />;
+  if (page === "Users")
+    content = <UsersPage onNotify={onNotify} />;
+  if (page === "School settings")
+    content = <SchoolSettingsPage school={school} onNotify={onNotify} onSchoolChange={onSchoolChange} />;
   if (page === "Data backup")
     content = <DataBackupPage onNotify={onNotify} />;
 

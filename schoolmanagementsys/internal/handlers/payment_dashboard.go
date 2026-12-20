@@ -2,19 +2,43 @@ package handlers
 
 import (
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"time"
 
-	"github.com/IbrahimBulle/schoolmanagement/internal/auth"
 	"github.com/google/uuid"
 )
 
-func (h *Apiconfig) GetRecentPayments(w http.ResponseWriter, r *http.Request) {
-	if _, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
 	}
+	msg := err.Error()
+	return containsAny(msg, "duplicate key", "SQLSTATE 23505", "unique constraint")
+}
+
+func isForeignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return containsAny(msg, "foreign key", "SQLSTATE 23503")
+}
+
+func containsAny(haystack string, needles ...string) bool {
+	for _, needle := range needles {
+		if len(needle) > 0 && len(haystack) >= len(needle) {
+			for i := 0; i+len(needle) <= len(haystack); i++ {
+				if haystack[i:i+len(needle)] == needle {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (h *Apiconfig) GetRecentPayments(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	fromDate := r.URL.Query().Get("from")
 	toDate := r.URL.Query().Get("to")
 	var from, to sql.NullString
@@ -36,7 +60,6 @@ func (h *Apiconfig) GetRecentPayments(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "from date must be on or before to date", http.StatusBadRequest)
 		return
 	}
-
 	type paymentRow struct {
 		ID                   uuid.UUID `json:"id"`
 		StudentName          string    `json:"studentName"`
@@ -54,11 +77,12 @@ func (h *Apiconfig) GetRecentPayments(w http.ResponseWriter, r *http.Request) {
 		JOIN student_fee_accounts sfa ON sfa.id = p.student_fee_account_id
 		JOIN students s ON s.id = sfa.student_id
 		JOIN users u ON u.id = s.user_id
-		WHERE ($1::date IS NULL OR p.created_at >= $1::date)
+		WHERE p.school_id = $3
+		  AND ($1::date IS NULL OR p.created_at >= $1::date)
 		  AND ($2::date IS NULL OR p.created_at < $2::date + INTERVAL '1 day')
 		  AND p.status = 'completed'
 		ORDER BY p.created_at DESC
-		LIMIT 50`, from, to)
+		LIMIT 50`, from, to, school)
 	if err != nil {
 		http.Error(w, "could not load recent payments", http.StatusInternalServerError)
 		return
@@ -77,6 +101,5 @@ func (h *Apiconfig) GetRecentPayments(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not read recent payments", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(payments)
+	writeJSON(w, payments)
 }

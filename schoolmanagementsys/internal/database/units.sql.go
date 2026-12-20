@@ -14,13 +14,15 @@ import (
 const assignAllClassUnitsToStudent = `-- name: AssignAllClassUnitsToStudent :exec
 INSERT INTO student_units (
     student_id,
-    unit_id
+    unit_id,
+    school_id
 )
 SELECT
     s.id,
-    u.id
+    u.id,
+    s.school_id
 FROM students s
-JOIN units u ON u.class_id = s.class_id
+JOIN units u ON u.class_id = s.class_id AND u.school_id = s.school_id
 WHERE s.id = $1
 ON CONFLICT (student_id, unit_id) DO NOTHING
 `
@@ -31,37 +33,48 @@ func (q *Queries) AssignAllClassUnitsToStudent(ctx context.Context, id uuid.UUID
 }
 
 const createUnit = `-- name: CreateUnit :one
-insert into units(name) values($1)
-returning id, name, created_at, class_id
+insert into units(name,school_id) values($1,$2)
+returning id, name, created_at, class_id, school_id
 `
 
-func (q *Queries) CreateUnit(ctx context.Context, name string) (Unit, error) {
-	row := q.db.QueryRowContext(ctx, createUnit, name)
+type CreateUnitParams struct {
+	Name     string
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) CreateUnit(ctx context.Context, arg CreateUnitParams) (Unit, error) {
+	row := q.db.QueryRowContext(ctx, createUnit, arg.Name, arg.SchoolID)
 	var i Unit
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
 		&i.CreatedAt,
 		&i.ClassID,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const deleteUnit = `-- name: DeleteUnit :exec
-Delete from units where id=$1
+Delete from units where id=$1 and school_id=$2
 `
 
-func (q *Queries) DeleteUnit(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteUnit, id)
+type DeleteUnitParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteUnit(ctx context.Context, arg DeleteUnitParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUnit, arg.ID, arg.SchoolID)
 	return err
 }
 
 const getAllUnits = `-- name: GetAllUnits :many
-select id, name, created_at, class_id FROM units
+select id, name, created_at, class_id, school_id FROM units where school_id=$1 order by name
 `
 
-func (q *Queries) GetAllUnits(ctx context.Context) ([]Unit, error) {
-	rows, err := q.db.QueryContext(ctx, getAllUnits)
+func (q *Queries) GetAllUnits(ctx context.Context, schoolID uuid.UUID) ([]Unit, error) {
+	rows, err := q.db.QueryContext(ctx, getAllUnits, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +87,7 @@ func (q *Queries) GetAllUnits(ctx context.Context) ([]Unit, error) {
 			&i.Name,
 			&i.CreatedAt,
 			&i.ClassID,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -153,25 +167,27 @@ func (q *Queries) GetStudentsInMyAssignedUnit(ctx context.Context, arg GetStuden
 }
 
 const updateUnit = `-- name: UpdateUnit :one
-update units 
+update units
 set name =$2
-where id=$1
-returning id, name, created_at, class_id
+where id=$1 and school_id=$3
+returning id, name, created_at, class_id, school_id
 `
 
 type UpdateUnitParams struct {
-	ID   uuid.UUID
-	Name string
+	ID       uuid.UUID
+	Name     string
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) UpdateUnit(ctx context.Context, arg UpdateUnitParams) (Unit, error) {
-	row := q.db.QueryRowContext(ctx, updateUnit, arg.ID, arg.Name)
+	row := q.db.QueryRowContext(ctx, updateUnit, arg.ID, arg.Name, arg.SchoolID)
 	var i Unit
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
 		&i.CreatedAt,
 		&i.ClassID,
+		&i.SchoolID,
 	)
 	return i, err
 }

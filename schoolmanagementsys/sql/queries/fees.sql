@@ -2,21 +2,23 @@
 -- FEE STRUCTURES
 -- ============================================
 -- name: CreateFeeStructure :one
-
 INSERT INTO fee_structures (
     class_id,
     term_id,
-    name
+    name,
+    school_id
 )
 SELECT
     $1,
     $2,
-    c.name || ' ' || t.name || ' Fees'
+    c.name || ' ' || t.name || ' Fees',
+    c.school_id
 FROM classes c
 CROSS JOIN terms t
 WHERE c.id = $1
   AND t.id = $2
-
+  AND c.school_id = sqlc.arg(school_id)
+  AND t.school_id = sqlc.arg(school_id)
 RETURNING *;
 
 
@@ -31,13 +33,14 @@ SELECT
 FROM fee_structures fs
 JOIN classes c ON c.id = fs.class_id
 JOIN terms t ON t.id = fs.term_id
+WHERE fs.school_id = sqlc.arg(school_id)
 ORDER BY c.name, t.year, t.name;
 
 
 -- name: GetFeeStructure :one
 SELECT *
 FROM fee_structures
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 
 -- name: GetClassFeeBalances :many
@@ -64,6 +67,7 @@ WITH account_balances AS (
     LEFT JOIN payments p
         ON p.student_fee_account_id = sfa.id
     WHERE s.class_id = sqlc.arg(class_id)::uuid
+      AND s.school_id = sqlc.arg(school_id)
     GROUP BY
         s.id,
         u.name,
@@ -94,7 +98,7 @@ SET
     class_id = $2,
     term_id = $3,
     name = $4
-WHERE id = $1
+WHERE id = $1 AND school_id = sqlc.arg(school_id)
 RETURNING *;
 
 
@@ -106,7 +110,8 @@ INSERT INTO payments (
     status,
     transaction_reference,
     phone_number,
-    completed_at
+    completed_at,
+    school_id
 )
 VALUES (
     sqlc.arg(student_fee_account_id),
@@ -115,13 +120,14 @@ VALUES (
     'completed',
     sqlc.narg(transaction_reference),
     sqlc.narg(phone_number),
-    NOW()
+    NOW(),
+    sqlc.arg(school_id)
 )
 RETURNING *;
 
 -- name: DeleteFeeStructure :exec
 DELETE FROM fee_structures
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 
 -- ============================================
@@ -133,28 +139,26 @@ INSERT INTO fee_structure_items (
     fee_structure_id,
     code,
     description,
-    amount
+    amount,
+    school_id
 )
-VALUES (
-    $1,
-    $2,
-    $3,
-    $4
-)
+SELECT $1, $2, $3, $4, fs.school_id
+FROM fee_structures fs
+WHERE fs.id = $1 AND fs.school_id = sqlc.arg(school_id)
 RETURNING *;
 
 
 -- name: GetFeeStructureItems :many
 SELECT *
 FROM fee_structure_items
-WHERE fee_structure_id = $1
+WHERE fee_structure_id = $1 AND school_id = sqlc.arg(school_id)
 ORDER BY created_at ASC;
 
 
 -- name: GetFeeStructureItem :one
 SELECT *
 FROM fee_structure_items
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 
 -- name: UpdateFeeStructureItem :one
@@ -163,36 +167,39 @@ SET
     code = $2,
     description = $3,
     amount = $4
-WHERE id = $1
+WHERE id = $1 AND school_id = sqlc.arg(school_id)
 RETURNING *;
 
 
 -- name: DeleteFeeStructureItem :exec
 DELETE FROM fee_structure_items
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 
 -- ============================================
 -- STUDENT FEE ACCOUNTS
 -- ============================================
 
-
-
 -- name: CreateStudentFeeAccount :one
 INSERT INTO student_fee_accounts (
     student_id,
     fee_structure_id,
-    amount_due
+    amount_due,
+    school_id
 )
 SELECT
-    $1,
+    s.id,
     fs.id,
-    COALESCE(SUM(fsi.amount), 0)::numeric
-FROM fee_structures fs
+    COALESCE(SUM(fsi.amount), 0)::numeric,
+    s.school_id
+FROM students s
+JOIN fee_structures fs ON fs.school_id = s.school_id
 LEFT JOIN fee_structure_items fsi
     ON fsi.fee_structure_id = fs.id
-WHERE fs.id = $2
-GROUP BY fs.id
+WHERE s.id = sqlc.arg(student_id)
+  AND fs.id = sqlc.arg(fee_structure_id)
+  AND s.school_id = sqlc.arg(school_id)
+GROUP BY s.id, fs.id
 RETURNING id, student_id, fee_structure_id, amount_due, created_at;
 
 
@@ -200,19 +207,23 @@ RETURNING id, student_id, fee_structure_id, amount_due, created_at;
 INSERT INTO student_fee_accounts (
     student_id,
     fee_structure_id,
-    amount_due
+    amount_due,
+    school_id
 )
 SELECT
     s.id,
     fs.id,
-    COALESCE(SUM(fsi.amount), 0)::numeric
+    COALESCE(SUM(fsi.amount), 0)::numeric,
+    s.school_id
 FROM students s
 JOIN fee_structures fs
     ON fs.id = sqlc.arg(fee_structure_id)::uuid
+   AND fs.school_id = s.school_id
 LEFT JOIN fee_structure_items fsi
     ON fsi.fee_structure_id = fs.id
 WHERE s.class_id = fs.class_id
   AND s.status = 'active'
+  AND s.school_id = sqlc.arg(school_id)
 GROUP BY s.id, fs.id
 ON CONFLICT (student_id, fee_structure_id) DO NOTHING
 RETURNING *;
@@ -221,7 +232,7 @@ RETURNING *;
 -- name: GetStudentFeeAccount :one
 SELECT *
 FROM student_fee_accounts
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 
 -- name: GetStudentFees :many
@@ -234,13 +245,14 @@ FROM student_fee_accounts sfa
 JOIN fee_structures fs
     ON fs.id = sfa.fee_structure_id
 WHERE sfa.student_id = $1
+  AND sfa.school_id = sqlc.arg(school_id)
 ORDER BY sfa.created_at DESC;
 
 -- name: UpdateStudentFeeAccount :one
 UPDATE student_fee_accounts
 SET
     amount_due = $2
-WHERE id = $1
+WHERE id = $1 AND school_id = sqlc.arg(school_id)
 RETURNING *;
 
 -- ============================================
@@ -254,7 +266,8 @@ INSERT INTO payments (
     method,
     status,
     transaction_reference,
-    phone_number
+    phone_number,
+    school_id
 )
 VALUES (
     $1,
@@ -262,7 +275,8 @@ VALUES (
     $3,
     'pending',
     $4,
-    $5
+    $5,
+    sqlc.arg(school_id)
 )
 RETURNING *;
 
@@ -270,7 +284,7 @@ RETURNING *;
 -- name: GetPayment :one
 SELECT *
 FROM payments
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 
 -- name: GetStudentPayments :many
@@ -279,6 +293,7 @@ FROM payments p
 JOIN student_fee_accounts sfa
     ON sfa.id = p.student_fee_account_id
 WHERE sfa.student_id = $1
+  AND p.school_id = sqlc.arg(school_id)
 ORDER BY p.created_at DESC;
 
 
@@ -291,7 +306,7 @@ SET
         THEN NOW()
         ELSE completed_at
     END
-WHERE id = $1
+WHERE id = $1 AND school_id = sqlc.arg(school_id)
 RETURNING *;
 
 
@@ -336,6 +351,7 @@ LEFT JOIN payments p
     ON p.student_fee_account_id = sfa.id
 
 WHERE sfa.student_id = $1
+  AND sfa.school_id = sqlc.arg(school_id)
 
 GROUP BY
     sfa.id,
@@ -348,11 +364,12 @@ ORDER BY sfa.created_at DESC;
 SELECT id
 FROM terms
 WHERE status = 'active'
+  AND school_id = sqlc.arg(school_id)
 LIMIT 1;
-
 -- name: GetFeeStructureForClassAndTerm :one
 SELECT id
 FROM fee_structures
 WHERE class_id = $1
   AND term_id = $2
+  AND school_id = sqlc.arg(school_id)
 LIMIT 1;

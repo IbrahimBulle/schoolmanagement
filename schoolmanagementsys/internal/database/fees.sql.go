@@ -14,34 +14,37 @@ import (
 )
 
 const createFeeStructure = `-- name: CreateFeeStructure :one
-
 INSERT INTO fee_structures (
     class_id,
     term_id,
-    name
+    name,
+    school_id
 )
 SELECT
     $1,
     $2,
-    c.name || ' ' || t.name || ' Fees'
+    c.name || ' ' || t.name || ' Fees',
+    c.school_id
 FROM classes c
 CROSS JOIN terms t
 WHERE c.id = $1
   AND t.id = $2
-
-RETURNING id, class_id, term_id, name, created_at
+  AND c.school_id = $3
+  AND t.school_id = $3
+RETURNING id, class_id, term_id, name, created_at, school_id
 `
 
 type CreateFeeStructureParams struct {
-	ClassID uuid.UUID
-	TermID  uuid.UUID
+	ClassID  uuid.UUID
+	TermID   uuid.UUID
+	SchoolID uuid.UUID
 }
 
 // ============================================
 // FEE STRUCTURES
 // ============================================
 func (q *Queries) CreateFeeStructure(ctx context.Context, arg CreateFeeStructureParams) (FeeStructure, error) {
-	row := q.db.QueryRowContext(ctx, createFeeStructure, arg.ClassID, arg.TermID)
+	row := q.db.QueryRowContext(ctx, createFeeStructure, arg.ClassID, arg.TermID, arg.SchoolID)
 	var i FeeStructure
 	err := row.Scan(
 		&i.ID,
@@ -49,6 +52,7 @@ func (q *Queries) CreateFeeStructure(ctx context.Context, arg CreateFeeStructure
 		&i.TermID,
 		&i.Name,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -59,15 +63,13 @@ INSERT INTO fee_structure_items (
     fee_structure_id,
     code,
     description,
-    amount
+    amount,
+    school_id
 )
-VALUES (
-    $1,
-    $2,
-    $3,
-    $4
-)
-RETURNING id, fee_structure_id, code, description, amount, created_at
+SELECT $1, $2, $3, $4, fs.school_id
+FROM fee_structures fs
+WHERE fs.id = $1 AND fs.school_id = $5
+RETURNING id, fee_structure_id, code, description, amount, created_at, school_id
 `
 
 type CreateFeeStructureItemParams struct {
@@ -75,6 +77,7 @@ type CreateFeeStructureItemParams struct {
 	Code           string
 	Description    string
 	Amount         string
+	SchoolID       uuid.UUID
 }
 
 // ============================================
@@ -86,6 +89,7 @@ func (q *Queries) CreateFeeStructureItem(ctx context.Context, arg CreateFeeStruc
 		arg.Code,
 		arg.Description,
 		arg.Amount,
+		arg.SchoolID,
 	)
 	var i FeeStructureItem
 	err := row.Scan(
@@ -95,6 +99,7 @@ func (q *Queries) CreateFeeStructureItem(ctx context.Context, arg CreateFeeStruc
 		&i.Description,
 		&i.Amount,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -107,7 +112,8 @@ INSERT INTO payments (
     method,
     status,
     transaction_reference,
-    phone_number
+    phone_number,
+    school_id
 )
 VALUES (
     $1,
@@ -115,9 +121,10 @@ VALUES (
     $3,
     'pending',
     $4,
-    $5
+    $5,
+    $6
 )
-RETURNING id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at
+RETURNING id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at, school_id
 `
 
 type CreatePaymentParams struct {
@@ -126,6 +133,7 @@ type CreatePaymentParams struct {
 	Method               string
 	TransactionReference sql.NullString
 	PhoneNumber          sql.NullString
+	SchoolID             uuid.UUID
 }
 
 // ============================================
@@ -138,6 +146,7 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 		arg.Method,
 		arg.TransactionReference,
 		arg.PhoneNumber,
+		arg.SchoolID,
 	)
 	var i Payment
 	err := row.Scan(
@@ -150,42 +159,55 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 		&i.PhoneNumber,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const createStudentFeeAccount = `-- name: CreateStudentFeeAccount :one
 
-
-
 INSERT INTO student_fee_accounts (
     student_id,
     fee_structure_id,
-    amount_due
+    amount_due,
+    school_id
 )
 SELECT
-    $1,
+    s.id,
     fs.id,
-    COALESCE(SUM(fsi.amount), 0)::numeric
-FROM fee_structures fs
+    COALESCE(SUM(fsi.amount), 0)::numeric,
+    s.school_id
+FROM students s
+JOIN fee_structures fs ON fs.school_id = s.school_id
 LEFT JOIN fee_structure_items fsi
     ON fsi.fee_structure_id = fs.id
-WHERE fs.id = $2
-GROUP BY fs.id
+WHERE s.id = $1
+  AND fs.id = $2
+  AND s.school_id = $3
+GROUP BY s.id, fs.id
 RETURNING id, student_id, fee_structure_id, amount_due, created_at
 `
 
 type CreateStudentFeeAccountParams struct {
-	StudentID uuid.UUID
-	ID        uuid.UUID
+	StudentID      uuid.UUID
+	FeeStructureID uuid.UUID
+	SchoolID       uuid.UUID
+}
+
+type CreateStudentFeeAccountRow struct {
+	ID             uuid.UUID
+	StudentID      uuid.UUID
+	FeeStructureID uuid.UUID
+	AmountDue      string
+	CreatedAt      time.Time
 }
 
 // ============================================
 // STUDENT FEE ACCOUNTS
 // ============================================
-func (q *Queries) CreateStudentFeeAccount(ctx context.Context, arg CreateStudentFeeAccountParams) (StudentFeeAccount, error) {
-	row := q.db.QueryRowContext(ctx, createStudentFeeAccount, arg.StudentID, arg.ID)
-	var i StudentFeeAccount
+func (q *Queries) CreateStudentFeeAccount(ctx context.Context, arg CreateStudentFeeAccountParams) (CreateStudentFeeAccountRow, error) {
+	row := q.db.QueryRowContext(ctx, createStudentFeeAccount, arg.StudentID, arg.FeeStructureID, arg.SchoolID)
+	var i CreateStudentFeeAccountRow
 	err := row.Scan(
 		&i.ID,
 		&i.StudentID,
@@ -200,26 +222,35 @@ const createStudentFeeAccountsBulk = `-- name: CreateStudentFeeAccountsBulk :man
 INSERT INTO student_fee_accounts (
     student_id,
     fee_structure_id,
-    amount_due
+    amount_due,
+    school_id
 )
 SELECT
     s.id,
     fs.id,
-    COALESCE(SUM(fsi.amount), 0)::numeric
+    COALESCE(SUM(fsi.amount), 0)::numeric,
+    s.school_id
 FROM students s
 JOIN fee_structures fs
     ON fs.id = $1::uuid
+   AND fs.school_id = s.school_id
 LEFT JOIN fee_structure_items fsi
     ON fsi.fee_structure_id = fs.id
 WHERE s.class_id = fs.class_id
   AND s.status = 'active'
+  AND s.school_id = $2
 GROUP BY s.id, fs.id
 ON CONFLICT (student_id, fee_structure_id) DO NOTHING
-RETURNING id, student_id, fee_structure_id, amount_due, created_at
+RETURNING id, student_id, fee_structure_id, amount_due, created_at, school_id
 `
 
-func (q *Queries) CreateStudentFeeAccountsBulk(ctx context.Context, feeStructureID uuid.UUID) ([]StudentFeeAccount, error) {
-	rows, err := q.db.QueryContext(ctx, createStudentFeeAccountsBulk, feeStructureID)
+type CreateStudentFeeAccountsBulkParams struct {
+	FeeStructureID uuid.UUID
+	SchoolID       uuid.UUID
+}
+
+func (q *Queries) CreateStudentFeeAccountsBulk(ctx context.Context, arg CreateStudentFeeAccountsBulkParams) ([]StudentFeeAccount, error) {
+	rows, err := q.db.QueryContext(ctx, createStudentFeeAccountsBulk, arg.FeeStructureID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -233,6 +264,7 @@ func (q *Queries) CreateStudentFeeAccountsBulk(ctx context.Context, feeStructure
 			&i.FeeStructureID,
 			&i.AmountDue,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -249,21 +281,31 @@ func (q *Queries) CreateStudentFeeAccountsBulk(ctx context.Context, feeStructure
 
 const deleteFeeStructure = `-- name: DeleteFeeStructure :exec
 DELETE FROM fee_structures
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) DeleteFeeStructure(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteFeeStructure, id)
+type DeleteFeeStructureParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteFeeStructure(ctx context.Context, arg DeleteFeeStructureParams) error {
+	_, err := q.db.ExecContext(ctx, deleteFeeStructure, arg.ID, arg.SchoolID)
 	return err
 }
 
 const deleteFeeStructureItem = `-- name: DeleteFeeStructureItem :exec
 DELETE FROM fee_structure_items
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) DeleteFeeStructureItem(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteFeeStructureItem, id)
+type DeleteFeeStructureItemParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteFeeStructureItem(ctx context.Context, arg DeleteFeeStructureItemParams) error {
+	_, err := q.db.ExecContext(ctx, deleteFeeStructureItem, arg.ID, arg.SchoolID)
 	return err
 }
 
@@ -271,11 +313,12 @@ const getActiveTermID = `-- name: GetActiveTermID :one
 SELECT id
 FROM terms
 WHERE status = 'active'
+  AND school_id = $1
 LIMIT 1
 `
 
-func (q *Queries) GetActiveTermID(ctx context.Context) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, getActiveTermID)
+func (q *Queries) GetActiveTermID(ctx context.Context, schoolID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRowContext(ctx, getActiveTermID, schoolID)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -305,6 +348,7 @@ WITH account_balances AS (
     LEFT JOIN payments p
         ON p.student_fee_account_id = sfa.id
     WHERE s.class_id = $1::uuid
+      AND s.school_id = $2
     GROUP BY
         s.id,
         u.name,
@@ -330,6 +374,11 @@ GROUP BY student_id, student_name, admission_number, class_name
 ORDER BY student_name
 `
 
+type GetClassFeeBalancesParams struct {
+	ClassID  uuid.UUID
+	SchoolID uuid.UUID
+}
+
 type GetClassFeeBalancesRow struct {
 	ID                 uuid.UUID
 	StudentName        string
@@ -340,8 +389,8 @@ type GetClassFeeBalancesRow struct {
 	OutstandingBalance string
 }
 
-func (q *Queries) GetClassFeeBalances(ctx context.Context, classID uuid.UUID) ([]GetClassFeeBalancesRow, error) {
-	rows, err := q.db.QueryContext(ctx, getClassFeeBalances, classID)
+func (q *Queries) GetClassFeeBalances(ctx context.Context, arg GetClassFeeBalancesParams) ([]GetClassFeeBalancesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getClassFeeBalances, arg.ClassID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -372,13 +421,18 @@ func (q *Queries) GetClassFeeBalances(ctx context.Context, classID uuid.UUID) ([
 }
 
 const getFeeStructure = `-- name: GetFeeStructure :one
-SELECT id, class_id, term_id, name, created_at
+SELECT id, class_id, term_id, name, created_at, school_id
 FROM fee_structures
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) GetFeeStructure(ctx context.Context, id uuid.UUID) (FeeStructure, error) {
-	row := q.db.QueryRowContext(ctx, getFeeStructure, id)
+type GetFeeStructureParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetFeeStructure(ctx context.Context, arg GetFeeStructureParams) (FeeStructure, error) {
+	row := q.db.QueryRowContext(ctx, getFeeStructure, arg.ID, arg.SchoolID)
 	var i FeeStructure
 	err := row.Scan(
 		&i.ID,
@@ -386,6 +440,7 @@ func (q *Queries) GetFeeStructure(ctx context.Context, id uuid.UUID) (FeeStructu
 		&i.TermID,
 		&i.Name,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -395,29 +450,36 @@ SELECT id
 FROM fee_structures
 WHERE class_id = $1
   AND term_id = $2
+  AND school_id = $3
 LIMIT 1
 `
 
 type GetFeeStructureForClassAndTermParams struct {
-	ClassID uuid.UUID
-	TermID  uuid.UUID
+	ClassID  uuid.UUID
+	TermID   uuid.UUID
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) GetFeeStructureForClassAndTerm(ctx context.Context, arg GetFeeStructureForClassAndTermParams) (uuid.UUID, error) {
-	row := q.db.QueryRowContext(ctx, getFeeStructureForClassAndTerm, arg.ClassID, arg.TermID)
+	row := q.db.QueryRowContext(ctx, getFeeStructureForClassAndTerm, arg.ClassID, arg.TermID, arg.SchoolID)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
 }
 
 const getFeeStructureItem = `-- name: GetFeeStructureItem :one
-SELECT id, fee_structure_id, code, description, amount, created_at
+SELECT id, fee_structure_id, code, description, amount, created_at, school_id
 FROM fee_structure_items
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) GetFeeStructureItem(ctx context.Context, id uuid.UUID) (FeeStructureItem, error) {
-	row := q.db.QueryRowContext(ctx, getFeeStructureItem, id)
+type GetFeeStructureItemParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetFeeStructureItem(ctx context.Context, arg GetFeeStructureItemParams) (FeeStructureItem, error) {
+	row := q.db.QueryRowContext(ctx, getFeeStructureItem, arg.ID, arg.SchoolID)
 	var i FeeStructureItem
 	err := row.Scan(
 		&i.ID,
@@ -426,19 +488,25 @@ func (q *Queries) GetFeeStructureItem(ctx context.Context, id uuid.UUID) (FeeStr
 		&i.Description,
 		&i.Amount,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getFeeStructureItems = `-- name: GetFeeStructureItems :many
-SELECT id, fee_structure_id, code, description, amount, created_at
+SELECT id, fee_structure_id, code, description, amount, created_at, school_id
 FROM fee_structure_items
-WHERE fee_structure_id = $1
+WHERE fee_structure_id = $1 AND school_id = $2
 ORDER BY created_at ASC
 `
 
-func (q *Queries) GetFeeStructureItems(ctx context.Context, feeStructureID uuid.UUID) ([]FeeStructureItem, error) {
-	rows, err := q.db.QueryContext(ctx, getFeeStructureItems, feeStructureID)
+type GetFeeStructureItemsParams struct {
+	FeeStructureID uuid.UUID
+	SchoolID       uuid.UUID
+}
+
+func (q *Queries) GetFeeStructureItems(ctx context.Context, arg GetFeeStructureItemsParams) ([]FeeStructureItem, error) {
+	rows, err := q.db.QueryContext(ctx, getFeeStructureItems, arg.FeeStructureID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -453,6 +521,7 @@ func (q *Queries) GetFeeStructureItems(ctx context.Context, feeStructureID uuid.
 			&i.Description,
 			&i.Amount,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -478,6 +547,7 @@ SELECT
 FROM fee_structures fs
 JOIN classes c ON c.id = fs.class_id
 JOIN terms t ON t.id = fs.term_id
+WHERE fs.school_id = $1
 ORDER BY c.name, t.year, t.name
 `
 
@@ -490,8 +560,8 @@ type GetFeeStructuresRow struct {
 	TermName  string
 }
 
-func (q *Queries) GetFeeStructures(ctx context.Context) ([]GetFeeStructuresRow, error) {
-	rows, err := q.db.QueryContext(ctx, getFeeStructures)
+func (q *Queries) GetFeeStructures(ctx context.Context, schoolID uuid.UUID) ([]GetFeeStructuresRow, error) {
+	rows, err := q.db.QueryContext(ctx, getFeeStructures, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -521,13 +591,18 @@ func (q *Queries) GetFeeStructures(ctx context.Context) ([]GetFeeStructuresRow, 
 }
 
 const getPayment = `-- name: GetPayment :one
-SELECT id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at
+SELECT id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at, school_id
 FROM payments
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) GetPayment(ctx context.Context, id uuid.UUID) (Payment, error) {
-	row := q.db.QueryRowContext(ctx, getPayment, id)
+type GetPaymentParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetPayment(ctx context.Context, arg GetPaymentParams) (Payment, error) {
+	row := q.db.QueryRowContext(ctx, getPayment, arg.ID, arg.SchoolID)
 	var i Payment
 	err := row.Scan(
 		&i.ID,
@@ -539,18 +614,24 @@ func (q *Queries) GetPayment(ctx context.Context, id uuid.UUID) (Payment, error)
 		&i.PhoneNumber,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getStudentFeeAccount = `-- name: GetStudentFeeAccount :one
-SELECT id, student_id, fee_structure_id, amount_due, created_at
+SELECT id, student_id, fee_structure_id, amount_due, created_at, school_id
 FROM student_fee_accounts
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) GetStudentFeeAccount(ctx context.Context, id uuid.UUID) (StudentFeeAccount, error) {
-	row := q.db.QueryRowContext(ctx, getStudentFeeAccount, id)
+type GetStudentFeeAccountParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetStudentFeeAccount(ctx context.Context, arg GetStudentFeeAccountParams) (StudentFeeAccount, error) {
+	row := q.db.QueryRowContext(ctx, getStudentFeeAccount, arg.ID, arg.SchoolID)
 	var i StudentFeeAccount
 	err := row.Scan(
 		&i.ID,
@@ -558,6 +639,7 @@ func (q *Queries) GetStudentFeeAccount(ctx context.Context, id uuid.UUID) (Stude
 		&i.FeeStructureID,
 		&i.AmountDue,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -600,6 +682,7 @@ LEFT JOIN payments p
     ON p.student_fee_account_id = sfa.id
 
 WHERE sfa.student_id = $1
+  AND sfa.school_id = $2
 
 GROUP BY
     sfa.id,
@@ -609,6 +692,11 @@ GROUP BY
 
 ORDER BY sfa.created_at DESC
 `
+
+type GetStudentFeeSummaryParams struct {
+	StudentID uuid.UUID
+	SchoolID  uuid.UUID
+}
 
 type GetStudentFeeSummaryRow struct {
 	ID             uuid.UUID
@@ -622,8 +710,8 @@ type GetStudentFeeSummaryRow struct {
 // ============================================
 // FEE SUMMARY
 // ============================================
-func (q *Queries) GetStudentFeeSummary(ctx context.Context, studentID uuid.UUID) ([]GetStudentFeeSummaryRow, error) {
-	rows, err := q.db.QueryContext(ctx, getStudentFeeSummary, studentID)
+func (q *Queries) GetStudentFeeSummary(ctx context.Context, arg GetStudentFeeSummaryParams) ([]GetStudentFeeSummaryRow, error) {
+	rows, err := q.db.QueryContext(ctx, getStudentFeeSummary, arg.StudentID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +742,7 @@ func (q *Queries) GetStudentFeeSummary(ctx context.Context, studentID uuid.UUID)
 
 const getStudentFees = `-- name: GetStudentFees :many
 SELECT
-    sfa.id, sfa.student_id, sfa.fee_structure_id, sfa.amount_due, sfa.created_at,
+    sfa.id, sfa.student_id, sfa.fee_structure_id, sfa.amount_due, sfa.created_at, sfa.school_id,
     fs.name AS fee_structure_name,
     fs.class_id,
     fs.term_id
@@ -662,8 +750,14 @@ FROM student_fee_accounts sfa
 JOIN fee_structures fs
     ON fs.id = sfa.fee_structure_id
 WHERE sfa.student_id = $1
+  AND sfa.school_id = $2
 ORDER BY sfa.created_at DESC
 `
+
+type GetStudentFeesParams struct {
+	StudentID uuid.UUID
+	SchoolID  uuid.UUID
+}
 
 type GetStudentFeesRow struct {
 	ID               uuid.UUID
@@ -671,13 +765,14 @@ type GetStudentFeesRow struct {
 	FeeStructureID   uuid.UUID
 	AmountDue        string
 	CreatedAt        time.Time
+	SchoolID         uuid.UUID
 	FeeStructureName string
 	ClassID          uuid.UUID
 	TermID           uuid.UUID
 }
 
-func (q *Queries) GetStudentFees(ctx context.Context, studentID uuid.UUID) ([]GetStudentFeesRow, error) {
-	rows, err := q.db.QueryContext(ctx, getStudentFees, studentID)
+func (q *Queries) GetStudentFees(ctx context.Context, arg GetStudentFeesParams) ([]GetStudentFeesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getStudentFees, arg.StudentID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -691,6 +786,7 @@ func (q *Queries) GetStudentFees(ctx context.Context, studentID uuid.UUID) ([]Ge
 			&i.FeeStructureID,
 			&i.AmountDue,
 			&i.CreatedAt,
+			&i.SchoolID,
 			&i.FeeStructureName,
 			&i.ClassID,
 			&i.TermID,
@@ -709,16 +805,22 @@ func (q *Queries) GetStudentFees(ctx context.Context, studentID uuid.UUID) ([]Ge
 }
 
 const getStudentPayments = `-- name: GetStudentPayments :many
-SELECT p.id, p.student_fee_account_id, p.amount, p.method, p.status, p.transaction_reference, p.phone_number, p.created_at, p.completed_at
+SELECT p.id, p.student_fee_account_id, p.amount, p.method, p.status, p.transaction_reference, p.phone_number, p.created_at, p.completed_at, p.school_id
 FROM payments p
 JOIN student_fee_accounts sfa
     ON sfa.id = p.student_fee_account_id
 WHERE sfa.student_id = $1
+  AND p.school_id = $2
 ORDER BY p.created_at DESC
 `
 
-func (q *Queries) GetStudentPayments(ctx context.Context, studentID uuid.UUID) ([]Payment, error) {
-	rows, err := q.db.QueryContext(ctx, getStudentPayments, studentID)
+type GetStudentPaymentsParams struct {
+	StudentID uuid.UUID
+	SchoolID  uuid.UUID
+}
+
+func (q *Queries) GetStudentPayments(ctx context.Context, arg GetStudentPaymentsParams) ([]Payment, error) {
+	rows, err := q.db.QueryContext(ctx, getStudentPayments, arg.StudentID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -736,6 +838,7 @@ func (q *Queries) GetStudentPayments(ctx context.Context, studentID uuid.UUID) (
 			&i.PhoneNumber,
 			&i.CreatedAt,
 			&i.CompletedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -758,7 +861,8 @@ INSERT INTO payments (
     status,
     transaction_reference,
     phone_number,
-    completed_at
+    completed_at,
+    school_id
 )
 VALUES (
     $1,
@@ -767,9 +871,10 @@ VALUES (
     'completed',
     $4,
     $5,
-    NOW()
+    NOW(),
+    $6
 )
-RETURNING id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at
+RETURNING id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at, school_id
 `
 
 type RecordAdminPaymentParams struct {
@@ -778,6 +883,7 @@ type RecordAdminPaymentParams struct {
 	Method               string
 	TransactionReference sql.NullString
 	PhoneNumber          sql.NullString
+	SchoolID             uuid.UUID
 }
 
 func (q *Queries) RecordAdminPayment(ctx context.Context, arg RecordAdminPaymentParams) (Payment, error) {
@@ -787,6 +893,7 @@ func (q *Queries) RecordAdminPayment(ctx context.Context, arg RecordAdminPayment
 		arg.Method,
 		arg.TransactionReference,
 		arg.PhoneNumber,
+		arg.SchoolID,
 	)
 	var i Payment
 	err := row.Scan(
@@ -799,6 +906,7 @@ func (q *Queries) RecordAdminPayment(ctx context.Context, arg RecordAdminPayment
 		&i.PhoneNumber,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -809,15 +917,16 @@ SET
     class_id = $2,
     term_id = $3,
     name = $4
-WHERE id = $1
-RETURNING id, class_id, term_id, name, created_at
+WHERE id = $1 AND school_id = $5
+RETURNING id, class_id, term_id, name, created_at, school_id
 `
 
 type UpdateFeeStructureParams struct {
-	ID      uuid.UUID
-	ClassID uuid.UUID
-	TermID  uuid.UUID
-	Name    string
+	ID       uuid.UUID
+	ClassID  uuid.UUID
+	TermID   uuid.UUID
+	Name     string
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) UpdateFeeStructure(ctx context.Context, arg UpdateFeeStructureParams) (FeeStructure, error) {
@@ -826,6 +935,7 @@ func (q *Queries) UpdateFeeStructure(ctx context.Context, arg UpdateFeeStructure
 		arg.ClassID,
 		arg.TermID,
 		arg.Name,
+		arg.SchoolID,
 	)
 	var i FeeStructure
 	err := row.Scan(
@@ -834,6 +944,7 @@ func (q *Queries) UpdateFeeStructure(ctx context.Context, arg UpdateFeeStructure
 		&i.TermID,
 		&i.Name,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -844,8 +955,8 @@ SET
     code = $2,
     description = $3,
     amount = $4
-WHERE id = $1
-RETURNING id, fee_structure_id, code, description, amount, created_at
+WHERE id = $1 AND school_id = $5
+RETURNING id, fee_structure_id, code, description, amount, created_at, school_id
 `
 
 type UpdateFeeStructureItemParams struct {
@@ -853,6 +964,7 @@ type UpdateFeeStructureItemParams struct {
 	Code        string
 	Description string
 	Amount      string
+	SchoolID    uuid.UUID
 }
 
 func (q *Queries) UpdateFeeStructureItem(ctx context.Context, arg UpdateFeeStructureItemParams) (FeeStructureItem, error) {
@@ -861,6 +973,7 @@ func (q *Queries) UpdateFeeStructureItem(ctx context.Context, arg UpdateFeeStruc
 		arg.Code,
 		arg.Description,
 		arg.Amount,
+		arg.SchoolID,
 	)
 	var i FeeStructureItem
 	err := row.Scan(
@@ -870,6 +983,7 @@ func (q *Queries) UpdateFeeStructureItem(ctx context.Context, arg UpdateFeeStruc
 		&i.Description,
 		&i.Amount,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -883,17 +997,18 @@ SET
         THEN NOW()
         ELSE completed_at
     END
-WHERE id = $1
-RETURNING id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at
+WHERE id = $1 AND school_id = $3
+RETURNING id, student_fee_account_id, amount, method, status, transaction_reference, phone_number, created_at, completed_at, school_id
 `
 
 type UpdatePaymentStatusParams struct {
-	ID     uuid.UUID
-	Status string
+	ID       uuid.UUID
+	Status   string
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) UpdatePaymentStatus(ctx context.Context, arg UpdatePaymentStatusParams) (Payment, error) {
-	row := q.db.QueryRowContext(ctx, updatePaymentStatus, arg.ID, arg.Status)
+	row := q.db.QueryRowContext(ctx, updatePaymentStatus, arg.ID, arg.Status, arg.SchoolID)
 	var i Payment
 	err := row.Scan(
 		&i.ID,
@@ -905,6 +1020,7 @@ func (q *Queries) UpdatePaymentStatus(ctx context.Context, arg UpdatePaymentStat
 		&i.PhoneNumber,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -913,17 +1029,18 @@ const updateStudentFeeAccount = `-- name: UpdateStudentFeeAccount :one
 UPDATE student_fee_accounts
 SET
     amount_due = $2
-WHERE id = $1
-RETURNING id, student_id, fee_structure_id, amount_due, created_at
+WHERE id = $1 AND school_id = $3
+RETURNING id, student_id, fee_structure_id, amount_due, created_at, school_id
 `
 
 type UpdateStudentFeeAccountParams struct {
 	ID        uuid.UUID
 	AmountDue string
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) UpdateStudentFeeAccount(ctx context.Context, arg UpdateStudentFeeAccountParams) (StudentFeeAccount, error) {
-	row := q.db.QueryRowContext(ctx, updateStudentFeeAccount, arg.ID, arg.AmountDue)
+	row := q.db.QueryRowContext(ctx, updateStudentFeeAccount, arg.ID, arg.AmountDue, arg.SchoolID)
 	var i StudentFeeAccount
 	err := row.Scan(
 		&i.ID,
@@ -931,6 +1048,7 @@ func (q *Queries) UpdateStudentFeeAccount(ctx context.Context, arg UpdateStudent
 		&i.FeeStructureID,
 		&i.AmountDue,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }

@@ -5,20 +5,33 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strconv"
 
-	"github.com/IbrahimBulle/schoolmanagement/internal/auth"
 	"github.com/IbrahimBulle/schoolmanagement/internal/database"
 	"github.com/google/uuid"
 )
 
+type resultRow struct {
+	ID               uuid.UUID `json:"id"`
+	UnitName         string    `json:"unitName"`
+	TermID           uuid.UUID `json:"termId"`
+	Score            string    `json:"score"`
+	Status           string    `json:"status"`
+	GradeCode        string    `json:"gradeCode"`
+	PerformanceLevel string    `json:"performanceLevel"`
+	Points           int       `json:"points"`
+}
+
+// ownStudent returns the student record owned by the signed-in portal user.
+func (h *Apiconfig) ownStudent(r *http.Request) (database.Student, error) {
+	return h.DB.GetStudentByUserID(r.Context(), database.GetStudentByUserIDParams{
+		UserID:   userID(r),
+		SchoolID: schoolID(r),
+	})
+}
+
 func (h *Apiconfig) GetStudentByUserID(w http.ResponseWriter, r *http.Request) {
-	userID, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
+	school := schoolID(r)
 	var profile struct {
 		ID                uuid.UUID  `json:"id"`
 		Name              string     `json:"name"`
@@ -35,7 +48,7 @@ func (h *Apiconfig) GetStudentByUserID(w http.ResponseWriter, r *http.Request) {
 		       s.parent_phone_number, s.status
 		FROM students s JOIN users u ON u.id=s.user_id
 		LEFT JOIN classes c ON c.id=s.class_id
-		WHERE s.user_id=$1`, userID).Scan(&profile.ID, &profile.Name, &classID, &className, &profile.AdmissionNumber, &parentPhone, &profile.Status)
+		WHERE s.user_id=$1 AND s.school_id=$2`, userID(r), school).Scan(&profile.ID, &profile.Name, &classID, &className, &profile.AdmissionNumber, &parentPhone, &profile.Status)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "student profile not found", http.StatusNotFound)
@@ -53,52 +66,101 @@ func (h *Apiconfig) GetStudentByUserID(w http.ResponseWriter, r *http.Request) {
 	if parentPhone.Valid {
 		profile.ParentPhoneNumber = parentPhone.String
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(profile)
+	writeJSON(w, profile)
 }
+
 func (h *Apiconfig) GetMyUnits(w http.ResponseWriter, r *http.Request) {
-	userId, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	student, err := h.DB.GetStudentByUserID(r.Context(), userId)
+	student, err := h.ownStudent(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "student profile not found", http.StatusNotFound)
 		return
 	}
-	units, err := h.DB.GetStudentUnits(r.Context(), student.ID)
+	units, err := h.DB.GetStudentUnits(r.Context(), database.GetStudentUnitsParams{StudentID: student.ID, SchoolID: schoolID(r)})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "could not load units", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(units)
+	writeJSON(w, units)
+}
+
+// loadStudentResults returns approved marks and CBC grades for one student.
+func (h *Apiconfig) loadStudentResults(r *http.Request, school, studentID, termID uuid.UUID) ([]resultRow, error) {
+	rows, err := h.DBConn.QueryContext(r.Context(), `
+		SELECT m.id, u.name, m.term_id, m.score, m.status
+		FROM marks m
+		JOIN teaching_assignments ta ON ta.id = m.teaching_assignment_id
+		JOIN units u ON u.id = ta.unit_id
+		WHERE m.student_id = $1
+		  AND m.term_id = $2
+		  AND m.school_id = $3
+		  AND m.status = 'approved'
+		ORDER BY u.name`, studentID, termID, school)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type rawMark struct {
+		id, termID  uuid.UUID
+		unitName    string
+		score, stat string
+	}
+	raw := make([]rawMark, 0)
+	for rows.Next() {
+		var m rawMark
+		if err := rows.Scan(&m.id, &m.unitName, &m.termID, &m.score, &m.stat); err != nil {
+			return nil, err
+		}
+		raw = append(raw, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	gradingScales, err := loadGradingScales(r.Context(), h.DBConn, school)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]resultRow, 0, len(raw))
+	for _, mark := range raw {
+		result := resultRow{ID: mark.id, UnitName: mark.unitName, TermID: mark.termID, Score: mark.score, Status: mark.stat}
+		if score, parseErr := strconv.ParseFloat(mark.score, 64); parseErr == nil {
+			result.GradeCode, result.PerformanceLevel, result.Points = cbcGradeForScore(gradingScales, score)
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// resolveTermID returns the requested term (validated against the school) or
+// the school's active term when termid is empty.
+func (h *Apiconfig) resolveTermID(r *http.Request, school uuid.UUID, rawTermID string) (database.Term, error) {
+	if rawTermID == "" {
+		term, err := h.DB.GetActiveTerm(r.Context(), school)
+		if err != nil {
+			return term, errors.New("active term not found")
+		}
+		return term, nil
+	}
+	termID, err := uuid.Parse(rawTermID)
+	if err != nil {
+		return database.Term{}, errors.New("invalid termid")
+	}
+	term, err := h.DB.GetTerm(r.Context(), database.GetTermParams{ID: termID, SchoolID: school})
+	if err != nil {
+		return term, errors.New("term not found")
+	}
+	return term, nil
 }
 
 func (h *Apiconfig) GetMyApprovedMarksByTerm(w http.ResponseWriter, r *http.Request) {
-	termId := r.URL.Query().Get("termid")
-	userId, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	school := schoolID(r)
+	student, err := h.ownStudent(r)
+	if err != nil {
+		http.Error(w, "student profile not found", http.StatusNotFound)
 		return
 	}
-	var termid uuid.UUID
-	var err error
-	if termId == "" {
-		termid, err = h.DB.GetActiveTermID(r.Context())
-	} else {
-		termid, err = uuid.Parse(termId)
-	}
+	term, err := h.resolveTermID(r, school, r.URL.Query().Get("termid"))
 	if err != nil {
-		http.Error(w, "active term not found or invalid termid", http.StatusNotFound)
-		return
-	}
-	term, err := h.DB.GetTerm(r.Context(), termid)
-	if err != nil {
-		http.Error(w, "could not load selected term", http.StatusNotFound)
+		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
 	if requestedYear := r.URL.Query().Get("year"); requestedYear != "" {
@@ -108,261 +170,114 @@ func (h *Apiconfig) GetMyApprovedMarksByTerm(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	approvedMarks, err := h.DB.GetMyApprovedMarksByTerm(r.Context(), database.GetMyApprovedMarksByTermParams{
-		UserID: userId,
-		TermID: termid,
-	})
+	results, err := h.loadStudentResults(r, school, student.ID, term.ID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "could not load results", http.StatusInternalServerError)
 		return
 	}
-	gradingScales, err := loadGradingScales(r.Context(), h.DBConn)
-	if err != nil {
-		http.Error(w, "could not load CBC grading scale", http.StatusInternalServerError)
-		return
-	}
-	type resultRow struct {
-		ID               uuid.UUID `json:"id"`
-		UnitName         string    `json:"unitName"`
-		TermID           uuid.UUID `json:"termId"`
-		Score            string    `json:"score"`
-		Status           string    `json:"status"`
-		GradeCode        string    `json:"gradeCode"`
-		PerformanceLevel string    `json:"performanceLevel"`
-		Points           int       `json:"points"`
-	}
-	results := make([]resultRow, 0, len(approvedMarks))
-	for _, mark := range approvedMarks {
-		result := resultRow{
-			ID: mark.ID, UnitName: mark.UnitName, TermID: mark.TermID,
-			Score: mark.Score, Status: mark.Status,
-		}
-		if score, parseErr := strconv.ParseFloat(mark.Score, 64); parseErr == nil {
-			result.GradeCode, result.PerformanceLevel, result.Points = cbcGradeForScore(gradingScales, score)
-		}
-		results = append(results, result)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(results)
-
+	writeJSON(w, results)
 }
 
 func (h *Apiconfig) GetMyTerms(w http.ResponseWriter, r *http.Request) {
-	if _, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	terms, err := h.DB.GetAllTerms(r.Context())
+	terms, err := h.DB.GetAllTerms(r.Context(), schoolID(r))
 	if err != nil {
 		http.Error(w, "could not load academic terms", http.StatusInternalServerError)
 		return
 	}
-	sort.Slice(terms, func(i, j int) bool {
-		if terms[i].Year == terms[j].Year {
-			return terms[i].StartDate.After(terms[j].StartDate)
-		}
-		return terms[i].Year > terms[j].Year
-	})
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(terms)
+	writeJSON(w, terms)
 }
 
 func (h *Apiconfig) GetMyActiveTerm(w http.ResponseWriter, r *http.Request) {
-	if _, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	termID, err := h.DB.GetActiveTermID(r.Context())
+	term, err := h.DB.GetActiveTerm(r.Context(), schoolID(r))
 	if err != nil {
 		http.Error(w, "active term not found", http.StatusNotFound)
 		return
 	}
-	term, err := h.DB.GetTerm(r.Context(), termID)
-	if err != nil {
-		http.Error(w, "could not load active term", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(term)
+	writeJSON(w, term)
 }
 
 func (h *Apiconfig) GetMyFeeSummary(w http.ResponseWriter, r *http.Request) {
-	// Get user ID from JWT/context
-	userIDValue := r.Context().Value(auth.UserIDKey)
-
-	userID, ok := userIDValue.(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	// Find the student belonging to this user
-	student, err := h.DB.GetStudentByUserID(r.Context(), userID)
+	student, err := h.ownStudent(r)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "student profile not found", http.StatusNotFound)
-			return
-		}
-
-		http.Error(w, "failed to get student", http.StatusInternalServerError)
+		http.Error(w, "student profile not found", http.StatusNotFound)
 		return
 	}
-
-	// Get fee summary using the student's ID
-	summary, err := h.DB.GetStudentFeeSummary(
-		r.Context(),
-		student.ID,
-	)
+	summary, err := h.DB.GetStudentFeeSummary(r.Context(), database.GetStudentFeeSummaryParams{
+		StudentID: student.ID,
+		SchoolID:  schoolID(r),
+	})
 	if err != nil {
 		http.Error(w, "failed to get fee summary", http.StatusInternalServerError)
 		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-
-	if err := json.NewEncoder(w).Encode(summary); err != nil {
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
-		return
-	}
+	writeJSON(w, summary)
 }
 
 func (h *Apiconfig) GetMyPayments(w http.ResponseWriter, r *http.Request) {
-	// Get user ID from JWT/context
-	userIDValue := r.Context().Value(auth.UserIDKey)
-
-	userID, ok := userIDValue.(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
-	// Find the student belonging to this user
-	student, err := h.DB.GetStudentByUserID(r.Context(), userID)
+	student, err := h.ownStudent(r)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "student profile not found", http.StatusNotFound)
-			return
-		}
-
-		http.Error(w, "failed to get student", http.StatusInternalServerError)
+		http.Error(w, "student profile not found", http.StatusNotFound)
 		return
 	}
-	payments, err := h.DB.GetStudentPayments(r.Context(), student.ID)
+	payments, err := h.DB.GetStudentPayments(r.Context(), database.GetStudentPaymentsParams{
+		StudentID: student.ID,
+		SchoolID:  schoolID(r),
+	})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "failed to load payments", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(payments)
-
+	writeJSON(w, payments)
 }
 
+// StartMyPayment starts an M-Pesa payment for the signed-in student's own invoice.
 func (h *Apiconfig) StartMyPayment(w http.ResponseWriter, r *http.Request) {
-	type request struct {
+	student, err := h.ownStudent(r)
+	if err != nil {
+		http.Error(w, "student profile not found", http.StatusNotFound)
+		return
+	}
+	h.startStudentPortalPayment(w, r, student.ID)
+}
+
+func (h *Apiconfig) startStudentPortalPayment(w http.ResponseWriter, r *http.Request, studentID uuid.UUID) {
+	school := schoolID(r)
+	var req struct {
 		StudentFeeAccountID uuid.UUID `json:"studentFeeAccountId"`
 		Amount              string    `json:"amount"`
 		Method              string    `json:"method"`
 		PhoneNumber         string    `json:"phoneNumber"`
 	}
-
-	var req request
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
 	if req.StudentFeeAccountID == uuid.Nil {
 		http.Error(w, "studentFeeAccountId is required", http.StatusBadRequest)
 		return
 	}
-
-	userID, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if req.Method != "" && req.Method != "mpesa" {
+		http.Error(w, "only M-Pesa is supported for self-service payments", http.StatusBadRequest)
 		return
 	}
-	amount, err := strconv.ParseFloat(req.Amount, 64)
-	if err != nil || amount <= 0 {
-		http.Error(w, "amount must be positive", http.StatusBadRequest)
-		return
-	}
-
-	if req.Method != "mpesa" && req.Method != "cash" && req.Method != "bank" {
-		http.Error(w, "invalid payment method", http.StatusBadRequest)
-		return
-	}
-	// 1. Find the authenticated student's profile.
-	student, err := h.DB.GetStudentByUserID(r.Context(), userID)
+	account, err := h.DB.GetStudentFeeAccount(r.Context(), database.GetStudentFeeAccountParams{
+		ID:       req.StudentFeeAccountID,
+		SchoolID: school,
+	})
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "student profile not found", http.StatusNotFound)
-			return
-		}
-
-		http.Error(w, "failed to get student", http.StatusInternalServerError)
+		http.Error(w, "fee account not found", http.StatusNotFound)
 		return
 	}
-
-	// 2. Retrieve the requested fee account.
-	feeAccount, err := h.DB.GetStudentFeeAccount(
-		r.Context(),
-		req.StudentFeeAccountID,
-	)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "fee account not found", http.StatusNotFound)
-			return
-		}
-
-		http.Error(w, "failed to get fee account", http.StatusInternalServerError)
-		return
-	}
-
-	// 3. Ensure this fee account belongs to the authenticated student.
-	if feeAccount.StudentID != student.ID {
+	if account.StudentID != studentID {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if req.Method == "mpesa" {
-		result, status, err := h.startMPesaPayment(r.Context(), req.StudentFeeAccountID, req.Amount, req.PhoneNumber)
-		if err != nil {
-			http.Error(w, err.Error(), status)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(result)
-		return
-	}
-
-	// Payment status and transaction reference must not be trusted
-	// from the client. New payments should start as pending.
-	//
-	// This call assumes your CreatePayment query has been changed
-	// to set status = 'pending' in SQL.
-	payment, err := h.DB.CreatePayment(r.Context(), database.CreatePaymentParams{
-		StudentFeeAccountID: req.StudentFeeAccountID,
-		Amount:              req.Amount,
-		Method:              req.Method,
-		TransactionReference: sql.NullString{
-			Valid: false,
-		},
-		PhoneNumber: sql.NullString{
-			String: req.PhoneNumber,
-			Valid:  req.PhoneNumber != "",
-		},
-	})
+	result, status, err := h.startMPesaPayment(r.Context(), school, req.StudentFeeAccountID, req.Amount, req.PhoneNumber)
 	if err != nil {
-		http.Error(w, "failed to create payment", http.StatusInternalServerError)
+		http.Error(w, err.Error(), status)
 		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	if err := json.NewEncoder(w).Encode(payment); err != nil {
-		return
-	}
+	writeJSONStatus(w, status, result)
 }
+
+var _ = json.Marshal

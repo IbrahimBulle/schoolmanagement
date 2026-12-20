@@ -1,26 +1,22 @@
 package handlers
 
 import (
-	"encoding/json"
+	"database/sql"
 	"errors"
-	"log"
 	"net/http"
 
 	"github.com/IbrahimBulle/schoolmanagement/internal/database"
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 )
 
 func (h *Apiconfig) CreateTeachingAssignment(w http.ResponseWriter, r *http.Request) {
-	type Request struct {
+	school := schoolID(r)
+	var req struct {
 		TeacherId string `json:"teacherId"`
 		ClassId   string `json:"classId"`
 		UnitId    string `json:"unitId"`
 	}
-
-	var req Request
-	err := json.NewDecoder(r.Body).Decode(&req)
-	if err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -39,13 +35,13 @@ func (h *Apiconfig) CreateTeachingAssignment(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "invalid unitId", http.StatusBadRequest)
 		return
 	}
-	existingAssignments, err := h.DB.GetTeachingAssignmentsByClass(r.Context(), classID)
+	existing, err := h.DB.GetTeachingAssignmentsByClass(r.Context(), database.GetTeachingAssignmentsByClassParams{ClassID: classID, SchoolID: school})
 	if err != nil {
 		http.Error(w, "could not verify teaching assignments", http.StatusInternalServerError)
 		return
 	}
-	for _, existing := range existingAssignments {
-		if existing.UnitID == unitID {
+	for _, assignment := range existing {
+		if assignment.UnitID == unitID {
 			http.Error(w, "this subject is already assigned to a teacher for the selected class", http.StatusConflict)
 			return
 		}
@@ -54,104 +50,92 @@ func (h *Apiconfig) CreateTeachingAssignment(w http.ResponseWriter, r *http.Requ
 		TeacherID: teacherID,
 		ClassID:   classID,
 		UnitID:    unitID,
+		SchoolID:  school,
 	})
 	if err != nil {
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "teaching_assignments_class_id_unit_id_key" {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "teacher, class or unit not found in your school", http.StatusBadRequest)
+			return
+		}
+		if isUniqueViolation(err) {
 			http.Error(w, "this subject is already assigned to a teacher for the selected class", http.StatusConflict)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusForbidden)
+		http.Error(w, "could not create teaching assignment", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(assigned)
-
+	h.audit(r, school, "assignment.create", "teaching_assignment", assigned.ID.String(), map[string]any{
+		"teacherId": teacherID.String(), "classId": classID.String(), "unitId": unitID.String(),
+	})
+	writeJSONStatus(w, http.StatusCreated, assigned)
 }
 
 func (h *Apiconfig) GetAllTeachingAssignments(w http.ResponseWriter, r *http.Request) {
-	teachingAssignments, err := h.DB.GetAllTeachingAssignments(r.Context())
+	assignments, err := h.DB.GetAllTeachingAssignments(r.Context(), schoolID(r))
 	if err != nil {
-		log.Printf("GetAllTeachingAssignments failed: %v", err)
 		http.Error(w, "failed to load teaching assignments", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(teachingAssignments)
-
+	writeJSON(w, assignments)
 }
 
 func (h *Apiconfig) GetTeachingAssignment(w http.ResponseWriter, r *http.Request) {
-	assid := r.PathValue("assignment_id")
-	asid, err := uuid.Parse(assid)
+	id, err := uuid.Parse(r.PathValue("assignment_id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "invalid assignment id", http.StatusBadRequest)
 		return
 	}
-	assignment, err := h.DB.GetTeachingAssignment(r.Context(), asid)
+	assignment, err := h.DB.GetTeachingAssignment(r.Context(), database.GetTeachingAssignmentParams{ID: id, SchoolID: schoolID(r)})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "assignment not found", http.StatusNotFound)
 		return
 	}
-	w.Header().Set("Content-type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(assignment)
-
+	writeJSON(w, assignment)
 }
 
 func (h *Apiconfig) GetTeachingAssignmentsByTeacher(w http.ResponseWriter, r *http.Request) {
-	teacherId := r.PathValue("teacher_id")
-	tid, err := uuid.Parse(teacherId)
+	teacherID, err := uuid.Parse(r.PathValue("teacher_id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "invalid teacher id", http.StatusBadRequest)
 		return
 	}
-	teachingAssignment, err := h.DB.GetTeachingAssignmentsByTeacher(r.Context(), tid)
+	assignments, err := h.DB.GetTeachingAssignmentsByTeacher(r.Context(), database.GetTeachingAssignmentsByTeacherParams{TeacherID: teacherID, SchoolID: schoolID(r)})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "failed to load assignments", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(teachingAssignment)
+	writeJSON(w, assignments)
 }
 
 func (h *Apiconfig) GetTeachingAssignmentsByClass(w http.ResponseWriter, r *http.Request) {
-	classId := r.PathValue("class_id")
-	classid, err := uuid.Parse(classId)
+	classID, err := uuid.Parse(r.PathValue("class_id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "invalid class id", http.StatusBadRequest)
 		return
 	}
-	classAssignment, err := h.DB.GetTeachingAssignmentsByClass(r.Context(), classid)
+	assignments, err := h.DB.GetTeachingAssignmentsByClass(r.Context(), database.GetTeachingAssignmentsByClassParams{ClassID: classID, SchoolID: schoolID(r)})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "failed to load assignments", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(classAssignment)
+	writeJSON(w, assignments)
 }
 
 func (h *Apiconfig) DeleteTeachingAssignment(w http.ResponseWriter, r *http.Request) {
-	tassignment := r.PathValue("assignment_id")
-	teachingAssignment, err := uuid.Parse(tassignment)
+	school := schoolID(r)
+	id, err := uuid.Parse(r.PathValue("assignment_id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "invalid assignment id", http.StatusBadRequest)
 		return
 	}
-	err = h.DB.DeleteTeachingAssignment(r.Context(), teachingAssignment)
-	if err != nil {
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+	if err := h.DB.DeleteTeachingAssignment(r.Context(), database.DeleteTeachingAssignmentParams{ID: id, SchoolID: school}); err != nil {
+		if isForeignKeyViolation(err) {
 			http.Error(w, "cannot remove this teaching assignment because it has recorded marks", http.StatusConflict)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "could not delete assignment", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-type", "application/json")
+	h.audit(r, school, "assignment.delete", "teaching_assignment", id.String(), nil)
 	w.WriteHeader(http.StatusNoContent)
 }

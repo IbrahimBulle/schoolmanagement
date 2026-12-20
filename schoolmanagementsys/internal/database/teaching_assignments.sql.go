@@ -15,24 +15,32 @@ const createTeachingAssignment = `-- name: CreateTeachingAssignment :one
 INSERT INTO teaching_assignments (
     teacher_id,
     class_id,
-    unit_id
+    unit_id,
+    school_id
 )
-VALUES (
-    $1,
-    $2,
-    $3
-)
-RETURNING id, teacher_id, class_id, unit_id, created_at
+SELECT t.id, c.id, u.id, t.school_id
+FROM teachers t
+JOIN classes c ON c.id = $1 AND c.school_id = t.school_id
+JOIN units u ON u.id = $2 AND u.school_id = t.school_id
+WHERE t.id = $3
+  AND t.school_id = $4
+RETURNING id, teacher_id, class_id, unit_id, created_at, school_id
 `
 
 type CreateTeachingAssignmentParams struct {
-	TeacherID uuid.UUID
 	ClassID   uuid.UUID
 	UnitID    uuid.UUID
+	TeacherID uuid.UUID
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) CreateTeachingAssignment(ctx context.Context, arg CreateTeachingAssignmentParams) (TeachingAssignment, error) {
-	row := q.db.QueryRowContext(ctx, createTeachingAssignment, arg.TeacherID, arg.ClassID, arg.UnitID)
+	row := q.db.QueryRowContext(ctx, createTeachingAssignment,
+		arg.ClassID,
+		arg.UnitID,
+		arg.TeacherID,
+		arg.SchoolID,
+	)
 	var i TeachingAssignment
 	err := row.Scan(
 		&i.ID,
@@ -40,28 +48,35 @@ func (q *Queries) CreateTeachingAssignment(ctx context.Context, arg CreateTeachi
 		&i.ClassID,
 		&i.UnitID,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const deleteTeachingAssignment = `-- name: DeleteTeachingAssignment :exec
 DELETE FROM teaching_assignments
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) DeleteTeachingAssignment(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteTeachingAssignment, id)
+type DeleteTeachingAssignmentParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteTeachingAssignment(ctx context.Context, arg DeleteTeachingAssignmentParams) error {
+	_, err := q.db.ExecContext(ctx, deleteTeachingAssignment, arg.ID, arg.SchoolID)
 	return err
 }
 
 const getAllTeachingAssignments = `-- name: GetAllTeachingAssignments :many
-SELECT id, teacher_id, class_id, unit_id, created_at
+SELECT id, teacher_id, class_id, unit_id, created_at, school_id
 FROM teaching_assignments
+WHERE school_id = $1
 ORDER BY created_at DESC
 `
 
-func (q *Queries) GetAllTeachingAssignments(ctx context.Context) ([]TeachingAssignment, error) {
-	rows, err := q.db.QueryContext(ctx, getAllTeachingAssignments)
+func (q *Queries) GetAllTeachingAssignments(ctx context.Context, schoolID uuid.UUID) ([]TeachingAssignment, error) {
+	rows, err := q.db.QueryContext(ctx, getAllTeachingAssignments, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -75,6 +90,7 @@ func (q *Queries) GetAllTeachingAssignments(ctx context.Context) ([]TeachingAssi
 			&i.ClassID,
 			&i.UnitID,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -90,14 +106,19 @@ func (q *Queries) GetAllTeachingAssignments(ctx context.Context) ([]TeachingAssi
 }
 
 const getTeachingAssignment = `-- name: GetTeachingAssignment :one
-SELECT id, teacher_id, class_id, unit_id, created_at
+SELECT id, teacher_id, class_id, unit_id, created_at, school_id
 FROM teaching_assignments
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 LIMIT 1
 `
 
-func (q *Queries) GetTeachingAssignment(ctx context.Context, id uuid.UUID) (TeachingAssignment, error) {
-	row := q.db.QueryRowContext(ctx, getTeachingAssignment, id)
+type GetTeachingAssignmentParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetTeachingAssignment(ctx context.Context, arg GetTeachingAssignmentParams) (TeachingAssignment, error) {
+	row := q.db.QueryRowContext(ctx, getTeachingAssignment, arg.ID, arg.SchoolID)
 	var i TeachingAssignment
 	err := row.Scan(
 		&i.ID,
@@ -105,19 +126,25 @@ func (q *Queries) GetTeachingAssignment(ctx context.Context, id uuid.UUID) (Teac
 		&i.ClassID,
 		&i.UnitID,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getTeachingAssignmentsByClass = `-- name: GetTeachingAssignmentsByClass :many
-SELECT id, teacher_id, class_id, unit_id, created_at
+SELECT id, teacher_id, class_id, unit_id, created_at, school_id
 FROM teaching_assignments
-WHERE class_id = $1
+WHERE class_id = $1 AND school_id = $2
 ORDER BY created_at DESC
 `
 
-func (q *Queries) GetTeachingAssignmentsByClass(ctx context.Context, classID uuid.UUID) ([]TeachingAssignment, error) {
-	rows, err := q.db.QueryContext(ctx, getTeachingAssignmentsByClass, classID)
+type GetTeachingAssignmentsByClassParams struct {
+	ClassID  uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetTeachingAssignmentsByClass(ctx context.Context, arg GetTeachingAssignmentsByClassParams) ([]TeachingAssignment, error) {
+	rows, err := q.db.QueryContext(ctx, getTeachingAssignmentsByClass, arg.ClassID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +158,7 @@ func (q *Queries) GetTeachingAssignmentsByClass(ctx context.Context, classID uui
 			&i.ClassID,
 			&i.UnitID,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -146,14 +174,19 @@ func (q *Queries) GetTeachingAssignmentsByClass(ctx context.Context, classID uui
 }
 
 const getTeachingAssignmentsByTeacher = `-- name: GetTeachingAssignmentsByTeacher :many
-SELECT id, teacher_id, class_id, unit_id, created_at
+SELECT id, teacher_id, class_id, unit_id, created_at, school_id
 FROM teaching_assignments
-WHERE teacher_id = $1
+WHERE teacher_id = $1 AND school_id = $2
 ORDER BY created_at DESC
 `
 
-func (q *Queries) GetTeachingAssignmentsByTeacher(ctx context.Context, teacherID uuid.UUID) ([]TeachingAssignment, error) {
-	rows, err := q.db.QueryContext(ctx, getTeachingAssignmentsByTeacher, teacherID)
+type GetTeachingAssignmentsByTeacherParams struct {
+	TeacherID uuid.UUID
+	SchoolID  uuid.UUID
+}
+
+func (q *Queries) GetTeachingAssignmentsByTeacher(ctx context.Context, arg GetTeachingAssignmentsByTeacherParams) ([]TeachingAssignment, error) {
+	rows, err := q.db.QueryContext(ctx, getTeachingAssignmentsByTeacher, arg.TeacherID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +200,7 @@ func (q *Queries) GetTeachingAssignmentsByTeacher(ctx context.Context, teacherID
 			&i.ClassID,
 			&i.UnitID,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -182,14 +216,19 @@ func (q *Queries) GetTeachingAssignmentsByTeacher(ctx context.Context, teacherID
 }
 
 const getTeachingAssignmentsByUnit = `-- name: GetTeachingAssignmentsByUnit :many
-SELECT id, teacher_id, class_id, unit_id, created_at
+SELECT id, teacher_id, class_id, unit_id, created_at, school_id
 FROM teaching_assignments
-WHERE unit_id = $1
+WHERE unit_id = $1 AND school_id = $2
 ORDER BY created_at DESC
 `
 
-func (q *Queries) GetTeachingAssignmentsByUnit(ctx context.Context, unitID uuid.UUID) ([]TeachingAssignment, error) {
-	rows, err := q.db.QueryContext(ctx, getTeachingAssignmentsByUnit, unitID)
+type GetTeachingAssignmentsByUnitParams struct {
+	UnitID   uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetTeachingAssignmentsByUnit(ctx context.Context, arg GetTeachingAssignmentsByUnitParams) ([]TeachingAssignment, error) {
+	rows, err := q.db.QueryContext(ctx, getTeachingAssignmentsByUnit, arg.UnitID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +242,7 @@ func (q *Queries) GetTeachingAssignmentsByUnit(ctx context.Context, unitID uuid.
 			&i.ClassID,
 			&i.UnitID,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}

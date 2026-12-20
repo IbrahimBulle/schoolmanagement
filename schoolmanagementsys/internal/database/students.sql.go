@@ -14,8 +14,8 @@ import (
 )
 
 const createStudent = `-- name: CreateStudent :one
-insert into students(user_id,class_id,parent_phone_number,status) values($1,$2,$3,$4)
-returning id, user_id, class_id, admission_number, parent_phone_number, status, created_at
+insert into students(user_id,class_id,parent_phone_number,status,school_id) values($1,$2,$3,$4,$5)
+returning id, user_id, class_id, admission_number, parent_phone_number, status, created_at, school_id
 `
 
 type CreateStudentParams struct {
@@ -23,6 +23,7 @@ type CreateStudentParams struct {
 	ClassID           uuid.NullUUID
 	ParentPhoneNumber string
 	Status            string
+	SchoolID          uuid.UUID
 }
 
 func (q *Queries) CreateStudent(ctx context.Context, arg CreateStudentParams) (Student, error) {
@@ -31,6 +32,7 @@ func (q *Queries) CreateStudent(ctx context.Context, arg CreateStudentParams) (S
 		arg.ClassID,
 		arg.ParentPhoneNumber,
 		arg.Status,
+		arg.SchoolID,
 	)
 	var i Student
 	err := row.Scan(
@@ -41,6 +43,7 @@ func (q *Queries) CreateStudent(ctx context.Context, arg CreateStudentParams) (S
 		&i.ParentPhoneNumber,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -59,6 +62,7 @@ SELECT
 FROM students s
 JOIN users u ON s.user_id = u.id
 LEFT JOIN classes c ON s.class_id = c.id
+WHERE s.school_id = $1
 ORDER BY s.created_at DESC
 `
 
@@ -74,8 +78,8 @@ type GetAllStudentsRow struct {
 	CreatedAt         time.Time
 }
 
-func (q *Queries) GetAllStudents(ctx context.Context) ([]GetAllStudentsRow, error) {
-	rows, err := q.db.QueryContext(ctx, getAllStudents)
+func (q *Queries) GetAllStudents(ctx context.Context, schoolID uuid.UUID) ([]GetAllStudentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getAllStudents, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -108,11 +112,16 @@ func (q *Queries) GetAllStudents(ctx context.Context) ([]GetAllStudentsRow, erro
 }
 
 const getStudent = `-- name: GetStudent :one
-select id, user_id, class_id, admission_number, parent_phone_number, status, created_at from students where id=$1
+select id, user_id, class_id, admission_number, parent_phone_number, status, created_at, school_id from students where id=$1 and school_id=$2
 `
 
-func (q *Queries) GetStudent(ctx context.Context, id uuid.UUID) (Student, error) {
-	row := q.db.QueryRowContext(ctx, getStudent, id)
+type GetStudentParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetStudent(ctx context.Context, arg GetStudentParams) (Student, error) {
+	row := q.db.QueryRowContext(ctx, getStudent, arg.ID, arg.SchoolID)
 	var i Student
 	err := row.Scan(
 		&i.ID,
@@ -122,6 +131,7 @@ func (q *Queries) GetStudent(ctx context.Context, id uuid.UUID) (Student, error)
 		&i.ParentPhoneNumber,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -135,17 +145,19 @@ SELECT
 FROM students s
 JOIN users u ON u.id = s.user_id
 WHERE s.class_id = $1
+  AND s.school_id = $2
   AND (
-      u.name ILIKE '%' || $2::text || '%'
-      OR s.admission_number ILIKE '%' || $2::text || '%'
+      u.name ILIKE '%' || $3::text || '%'
+      OR s.admission_number ILIKE '%' || $3::text || '%'
   )
 ORDER BY u.name
 LIMIT 20
 `
 
 type SearchStudentsByClassParams struct {
-	ClassID uuid.NullUUID
-	Search  string
+	ClassID  uuid.NullUUID
+	SchoolID uuid.UUID
+	Search   string
 }
 
 type SearchStudentsByClassRow struct {
@@ -156,7 +168,7 @@ type SearchStudentsByClassRow struct {
 }
 
 func (q *Queries) SearchStudentsByClass(ctx context.Context, arg SearchStudentsByClassParams) ([]SearchStudentsByClassRow, error) {
-	rows, err := q.db.QueryContext(ctx, searchStudentsByClass, arg.ClassID, arg.Search)
+	rows, err := q.db.QueryContext(ctx, searchStudentsByClass, arg.ClassID, arg.SchoolID, arg.Search)
 	if err != nil {
 		return nil, err
 	}
@@ -187,18 +199,24 @@ const updateStudent = `-- name: UpdateStudent :one
 UPDATE students
 SET class_id = $2,
 status=$3
-WHERE id = $1
-RETURNING id, user_id, class_id, admission_number, parent_phone_number, status, created_at
+WHERE id = $1 AND school_id = $4
+RETURNING id, user_id, class_id, admission_number, parent_phone_number, status, created_at, school_id
 `
 
 type UpdateStudentParams struct {
-	ID      uuid.UUID
-	ClassID uuid.NullUUID
-	Status  string
+	ID       uuid.UUID
+	ClassID  uuid.NullUUID
+	Status   string
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) UpdateStudent(ctx context.Context, arg UpdateStudentParams) (Student, error) {
-	row := q.db.QueryRowContext(ctx, updateStudent, arg.ID, arg.ClassID, arg.Status)
+	row := q.db.QueryRowContext(ctx, updateStudent,
+		arg.ID,
+		arg.ClassID,
+		arg.Status,
+		arg.SchoolID,
+	)
 	var i Student
 	err := row.Scan(
 		&i.ID,
@@ -208,6 +226,7 @@ func (q *Queries) UpdateStudent(ctx context.Context, arg UpdateStudentParams) (S
 		&i.ParentPhoneNumber,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }

@@ -12,19 +12,23 @@ import (
 )
 
 const assignStudentUnits = `-- name: AssignStudentUnits :one
-insert into student_units(student_id,unit_id) values($1,$2)
-returning student_id, unit_id
+insert into student_units(student_id,unit_id,school_id)
+select s.id, u.id, s.school_id
+from students s join units u on u.id = $1 and u.school_id = s.school_id
+where s.id = $2 and s.school_id = $3
+returning student_id, unit_id, school_id
 `
 
 type AssignStudentUnitsParams struct {
-	StudentID uuid.UUID
 	UnitID    uuid.UUID
+	StudentID uuid.UUID
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) AssignStudentUnits(ctx context.Context, arg AssignStudentUnitsParams) (StudentUnit, error) {
-	row := q.db.QueryRowContext(ctx, assignStudentUnits, arg.StudentID, arg.UnitID)
+	row := q.db.QueryRowContext(ctx, assignStudentUnits, arg.UnitID, arg.StudentID, arg.SchoolID)
 	var i StudentUnit
-	err := row.Scan(&i.StudentID, &i.UnitID)
+	err := row.Scan(&i.StudentID, &i.UnitID, &i.SchoolID)
 	return i, err
 }
 
@@ -32,15 +36,17 @@ const deleteStudentUnit = `-- name: DeleteStudentUnit :exec
 DELETE FROM student_units
 WHERE student_id = $1
   AND unit_id = $2
+  AND school_id = $3
 `
 
 type DeleteStudentUnitParams struct {
 	StudentID uuid.UUID
 	UnitID    uuid.UUID
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) DeleteStudentUnit(ctx context.Context, arg DeleteStudentUnitParams) error {
-	_, err := q.db.ExecContext(ctx, deleteStudentUnit, arg.StudentID, arg.UnitID)
+	_, err := q.db.ExecContext(ctx, deleteStudentUnit, arg.StudentID, arg.UnitID, arg.SchoolID)
 	return err
 }
 
@@ -50,15 +56,21 @@ FROM units u
 JOIN student_units su
     ON su.unit_id = u.id
 WHERE su.student_id = $1
+  AND su.school_id = $2
 `
+
+type GetStudentUnitsParams struct {
+	StudentID uuid.UUID
+	SchoolID  uuid.UUID
+}
 
 type GetStudentUnitsRow struct {
 	ID   uuid.UUID
 	Name string
 }
 
-func (q *Queries) GetStudentUnits(ctx context.Context, studentID uuid.UUID) ([]GetStudentUnitsRow, error) {
-	rows, err := q.db.QueryContext(ctx, getStudentUnits, studentID)
+func (q *Queries) GetStudentUnits(ctx context.Context, arg GetStudentUnitsParams) ([]GetStudentUnitsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getStudentUnits, arg.StudentID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}

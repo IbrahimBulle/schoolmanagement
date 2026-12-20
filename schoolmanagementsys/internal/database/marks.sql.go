@@ -19,19 +19,26 @@ INSERT INTO marks (
     teaching_assignment_id,
     term_id,
     score,
-    status
+    status,
+    school_id
 )
 SELECT
     s.id,
     ta.id,
     $1,
     $2,
-    'pending'
+    'pending',
+    ta.school_id
 FROM teaching_assignments ta
 JOIN students s
     ON s.id = $3
+   AND s.school_id = ta.school_id
+JOIN terms te
+    ON te.id = $1
+   AND te.school_id = ta.school_id
 WHERE ta.teacher_id = $4
   AND ta.unit_id = $5
+  AND ta.school_id = $6
   AND s.class_id = ta.class_id
 ON CONFLICT (student_id, teaching_assignment_id, term_id)
 DO UPDATE SET
@@ -41,7 +48,7 @@ DO UPDATE SET
     approved_at = NULL,
     approved_by = NULL
 WHERE marks.status = 'rejected'
-RETURNING id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+RETURNING id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 `
 
 type CreateMarkForTeacherParams struct {
@@ -50,6 +57,7 @@ type CreateMarkForTeacherParams struct {
 	StudentID uuid.UUID
 	TeacherID uuid.UUID
 	UnitID    uuid.UUID
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) CreateMarkForTeacher(ctx context.Context, arg CreateMarkForTeacherParams) (Mark, error) {
@@ -59,6 +67,7 @@ func (q *Queries) CreateMarkForTeacher(ctx context.Context, arg CreateMarkForTea
 		arg.StudentID,
 		arg.TeacherID,
 		arg.UnitID,
+		arg.SchoolID,
 	)
 	var i Mark
 	err := row.Scan(
@@ -71,17 +80,23 @@ func (q *Queries) CreateMarkForTeacher(ctx context.Context, arg CreateMarkForTea
 		&i.SubmittedAt,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const deleteMark = `-- name: DeleteMark :exec
 DELETE FROM marks
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) DeleteMark(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteMark, id)
+type DeleteMarkParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteMark(ctx context.Context, arg DeleteMarkParams) error {
+	_, err := q.db.ExecContext(ctx, deleteMark, arg.ID, arg.SchoolID)
 	return err
 }
 
@@ -105,6 +120,7 @@ JOIN users u ON s.user_id = u.id
 JOIN teaching_assignments ta ON m.teaching_assignment_id = ta.id
 JOIN units un ON ta.unit_id = un.id
 JOIN terms t ON m.term_id = t.id
+WHERE m.school_id = $1
 ORDER BY m.submitted_at DESC
 `
 
@@ -123,8 +139,8 @@ type GetAllMarksRow struct {
 	ApprovedBy           uuid.NullUUID
 }
 
-func (q *Queries) GetAllMarks(ctx context.Context) ([]GetAllMarksRow, error) {
-	rows, err := q.db.QueryContext(ctx, getAllMarks)
+func (q *Queries) GetAllMarks(ctx context.Context, schoolID uuid.UUID) ([]GetAllMarksRow, error) {
+	rows, err := q.db.QueryContext(ctx, getAllMarks, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -160,14 +176,19 @@ func (q *Queries) GetAllMarks(ctx context.Context) ([]GetAllMarksRow, error) {
 }
 
 const getMark = `-- name: GetMark :one
-SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 FROM marks
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 LIMIT 1
 `
 
-func (q *Queries) GetMark(ctx context.Context, id uuid.UUID) (Mark, error) {
-	row := q.db.QueryRowContext(ctx, getMark, id)
+type GetMarkParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetMark(ctx context.Context, arg GetMarkParams) (Mark, error) {
+	row := q.db.QueryRowContext(ctx, getMark, arg.ID, arg.SchoolID)
 	var i Mark
 	err := row.Scan(
 		&i.ID,
@@ -179,45 +200,35 @@ func (q *Queries) GetMark(ctx context.Context, id uuid.UUID) (Mark, error) {
 		&i.SubmittedAt,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getMarksByClass = `-- name: GetMarksByClass :many
-SELECT m.id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, ta.id, teacher_id, class_id, unit_id, created_at
+SELECT m.id, m.student_id, m.teaching_assignment_id, m.term_id, m.score, m.status, m.submitted_at, m.approved_at, m.approved_by, m.school_id
 FROM marks m
 JOIN teaching_assignments ta
     ON m.teaching_assignment_id = ta.id
 WHERE ta.class_id = $1
+  AND m.school_id = $2
 ORDER BY m.submitted_at DESC
 `
 
-type GetMarksByClassRow struct {
-	ID                   uuid.UUID
-	StudentID            uuid.UUID
-	TeachingAssignmentID uuid.UUID
-	TermID               uuid.UUID
-	Score                string
-	Status               string
-	SubmittedAt          time.Time
-	ApprovedAt           sql.NullTime
-	ApprovedBy           uuid.NullUUID
-	ID_2                 uuid.UUID
-	TeacherID            uuid.UUID
-	ClassID              uuid.UUID
-	UnitID               uuid.UUID
-	CreatedAt            time.Time
+type GetMarksByClassParams struct {
+	ClassID  uuid.UUID
+	SchoolID uuid.UUID
 }
 
-func (q *Queries) GetMarksByClass(ctx context.Context, classID uuid.UUID) ([]GetMarksByClassRow, error) {
-	rows, err := q.db.QueryContext(ctx, getMarksByClass, classID)
+func (q *Queries) GetMarksByClass(ctx context.Context, arg GetMarksByClassParams) ([]Mark, error) {
+	rows, err := q.db.QueryContext(ctx, getMarksByClass, arg.ClassID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GetMarksByClassRow
+	var items []Mark
 	for rows.Next() {
-		var i GetMarksByClassRow
+		var i Mark
 		if err := rows.Scan(
 			&i.ID,
 			&i.StudentID,
@@ -228,11 +239,7 @@ func (q *Queries) GetMarksByClass(ctx context.Context, classID uuid.UUID) ([]Get
 			&i.SubmittedAt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
-			&i.ID_2,
-			&i.TeacherID,
-			&i.ClassID,
-			&i.UnitID,
-			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -248,46 +255,31 @@ func (q *Queries) GetMarksByClass(ctx context.Context, classID uuid.UUID) ([]Get
 }
 
 const getMarksByClassAndTerm = `-- name: GetMarksByClassAndTerm :many
-SELECT m.id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, ta.id, teacher_id, class_id, unit_id, created_at
+SELECT m.id, m.student_id, m.teaching_assignment_id, m.term_id, m.score, m.status, m.submitted_at, m.approved_at, m.approved_by, m.school_id
 FROM marks m
 JOIN teaching_assignments ta
     ON m.teaching_assignment_id = ta.id
 WHERE ta.class_id = $1
   AND m.term_id = $2
+  AND m.school_id = $3
 ORDER BY m.submitted_at DESC
 `
 
 type GetMarksByClassAndTermParams struct {
-	ClassID uuid.UUID
-	TermID  uuid.UUID
+	ClassID  uuid.UUID
+	TermID   uuid.UUID
+	SchoolID uuid.UUID
 }
 
-type GetMarksByClassAndTermRow struct {
-	ID                   uuid.UUID
-	StudentID            uuid.UUID
-	TeachingAssignmentID uuid.UUID
-	TermID               uuid.UUID
-	Score                string
-	Status               string
-	SubmittedAt          time.Time
-	ApprovedAt           sql.NullTime
-	ApprovedBy           uuid.NullUUID
-	ID_2                 uuid.UUID
-	TeacherID            uuid.UUID
-	ClassID              uuid.UUID
-	UnitID               uuid.UUID
-	CreatedAt            time.Time
-}
-
-func (q *Queries) GetMarksByClassAndTerm(ctx context.Context, arg GetMarksByClassAndTermParams) ([]GetMarksByClassAndTermRow, error) {
-	rows, err := q.db.QueryContext(ctx, getMarksByClassAndTerm, arg.ClassID, arg.TermID)
+func (q *Queries) GetMarksByClassAndTerm(ctx context.Context, arg GetMarksByClassAndTermParams) ([]Mark, error) {
+	rows, err := q.db.QueryContext(ctx, getMarksByClassAndTerm, arg.ClassID, arg.TermID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GetMarksByClassAndTermRow
+	var items []Mark
 	for rows.Next() {
-		var i GetMarksByClassAndTermRow
+		var i Mark
 		if err := rows.Scan(
 			&i.ID,
 			&i.StudentID,
@@ -298,11 +290,7 @@ func (q *Queries) GetMarksByClassAndTerm(ctx context.Context, arg GetMarksByClas
 			&i.SubmittedAt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
-			&i.ID_2,
-			&i.TeacherID,
-			&i.ClassID,
-			&i.UnitID,
-			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -318,14 +306,19 @@ func (q *Queries) GetMarksByClassAndTerm(ctx context.Context, arg GetMarksByClas
 }
 
 const getMarksByStudent = `-- name: GetMarksByStudent :many
-SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 FROM marks
-WHERE student_id = $1
+WHERE student_id = $1 AND school_id = $2
 ORDER BY submitted_at DESC
 `
 
-func (q *Queries) GetMarksByStudent(ctx context.Context, studentID uuid.UUID) ([]Mark, error) {
-	rows, err := q.db.QueryContext(ctx, getMarksByStudent, studentID)
+type GetMarksByStudentParams struct {
+	StudentID uuid.UUID
+	SchoolID  uuid.UUID
+}
+
+func (q *Queries) GetMarksByStudent(ctx context.Context, arg GetMarksByStudentParams) ([]Mark, error) {
+	rows, err := q.db.QueryContext(ctx, getMarksByStudent, arg.StudentID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +336,7 @@ func (q *Queries) GetMarksByStudent(ctx context.Context, studentID uuid.UUID) ([
 			&i.SubmittedAt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -358,20 +352,22 @@ func (q *Queries) GetMarksByStudent(ctx context.Context, studentID uuid.UUID) ([
 }
 
 const getMarksByStudentAndTerm = `-- name: GetMarksByStudentAndTerm :many
-SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 FROM marks
 WHERE student_id = $1
   AND term_id = $2
+  AND school_id = $3
 ORDER BY submitted_at DESC
 `
 
 type GetMarksByStudentAndTermParams struct {
 	StudentID uuid.UUID
 	TermID    uuid.UUID
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) GetMarksByStudentAndTerm(ctx context.Context, arg GetMarksByStudentAndTermParams) ([]Mark, error) {
-	rows, err := q.db.QueryContext(ctx, getMarksByStudentAndTerm, arg.StudentID, arg.TermID)
+	rows, err := q.db.QueryContext(ctx, getMarksByStudentAndTerm, arg.StudentID, arg.TermID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -389,6 +385,7 @@ func (q *Queries) GetMarksByStudentAndTerm(ctx context.Context, arg GetMarksBySt
 			&i.SubmittedAt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -404,14 +401,20 @@ func (q *Queries) GetMarksByStudentAndTerm(ctx context.Context, arg GetMarksBySt
 }
 
 const getMarksByTeachingAssignment = `-- name: GetMarksByTeachingAssignment :many
-SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 FROM marks
 WHERE teaching_assignment_id = $1
+  AND school_id = $2
 ORDER BY submitted_at DESC
 `
 
-func (q *Queries) GetMarksByTeachingAssignment(ctx context.Context, teachingAssignmentID uuid.UUID) ([]Mark, error) {
-	rows, err := q.db.QueryContext(ctx, getMarksByTeachingAssignment, teachingAssignmentID)
+type GetMarksByTeachingAssignmentParams struct {
+	TeachingAssignmentID uuid.UUID
+	SchoolID             uuid.UUID
+}
+
+func (q *Queries) GetMarksByTeachingAssignment(ctx context.Context, arg GetMarksByTeachingAssignmentParams) ([]Mark, error) {
+	rows, err := q.db.QueryContext(ctx, getMarksByTeachingAssignment, arg.TeachingAssignmentID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +432,7 @@ func (q *Queries) GetMarksByTeachingAssignment(ctx context.Context, teachingAssi
 			&i.SubmittedAt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -444,20 +448,22 @@ func (q *Queries) GetMarksByTeachingAssignment(ctx context.Context, teachingAssi
 }
 
 const getMarksByTeachingAssignmentAndTerm = `-- name: GetMarksByTeachingAssignmentAndTerm :many
-SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+SELECT id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 FROM marks
 WHERE teaching_assignment_id = $1
   AND term_id = $2
+  AND school_id = $3
 ORDER BY submitted_at DESC
 `
 
 type GetMarksByTeachingAssignmentAndTermParams struct {
 	TeachingAssignmentID uuid.UUID
 	TermID               uuid.UUID
+	SchoolID             uuid.UUID
 }
 
 func (q *Queries) GetMarksByTeachingAssignmentAndTerm(ctx context.Context, arg GetMarksByTeachingAssignmentAndTermParams) ([]Mark, error) {
-	rows, err := q.db.QueryContext(ctx, getMarksByTeachingAssignmentAndTerm, arg.TeachingAssignmentID, arg.TermID)
+	rows, err := q.db.QueryContext(ctx, getMarksByTeachingAssignmentAndTerm, arg.TeachingAssignmentID, arg.TermID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -475,6 +481,7 @@ func (q *Queries) GetMarksByTeachingAssignmentAndTerm(ctx context.Context, arg G
 			&i.SubmittedAt,
 			&i.ApprovedAt,
 			&i.ApprovedBy,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -502,13 +509,16 @@ JOIN units u ON u.id = ta.unit_id
 JOIN students s ON s.id = m.student_id
 WHERE s.user_id = $1
   AND m.term_id = $2
+  AND s.school_id = $3
+  AND m.school_id = $3
   AND m.status = 'approved'
 ORDER BY u.name
 `
 
 type GetMyApprovedMarksByTermParams struct {
-	UserID uuid.UUID
-	TermID uuid.UUID
+	UserID   uuid.UUID
+	TermID   uuid.UUID
+	SchoolID uuid.UUID
 }
 
 type GetMyApprovedMarksByTermRow struct {
@@ -520,7 +530,7 @@ type GetMyApprovedMarksByTermRow struct {
 }
 
 func (q *Queries) GetMyApprovedMarksByTerm(ctx context.Context, arg GetMyApprovedMarksByTermParams) ([]GetMyApprovedMarksByTermRow, error) {
-	rows, err := q.db.QueryContext(ctx, getMyApprovedMarksByTerm, arg.UserID, arg.TermID)
+	rows, err := q.db.QueryContext(ctx, getMyApprovedMarksByTerm, arg.UserID, arg.TermID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -555,23 +565,30 @@ FROM teaching_assignments AS ta,
      teachers AS t,
      students AS s
 WHERE m.id = $2
+  AND m.school_id = $3
   AND m.teaching_assignment_id = ta.id
   AND ta.teacher_id = t.id
   AND s.id = m.student_id
   AND ta.class_id = s.class_id
-  AND t.user_id = $3
+  AND t.user_id = $4
   AND m.status = 'pending'
-RETURNING m.id, m.student_id, m.teaching_assignment_id, m.term_id, m.score, m.status, m.submitted_at, m.approved_at, m.approved_by
+RETURNING m.id, m.student_id, m.teaching_assignment_id, m.term_id, m.score, m.status, m.submitted_at, m.approved_at, m.approved_by, m.school_id
 `
 
 type UpdateMarkForTeacherParams struct {
-	Score  string
-	MarkID uuid.UUID
-	UserID uuid.UUID
+	Score    string
+	MarkID   uuid.UUID
+	SchoolID uuid.UUID
+	UserID   uuid.UUID
 }
 
 func (q *Queries) UpdateMarkForTeacher(ctx context.Context, arg UpdateMarkForTeacherParams) (Mark, error) {
-	row := q.db.QueryRowContext(ctx, updateMarkForTeacher, arg.Score, arg.MarkID, arg.UserID)
+	row := q.db.QueryRowContext(ctx, updateMarkForTeacher,
+		arg.Score,
+		arg.MarkID,
+		arg.SchoolID,
+		arg.UserID,
+	)
 	var i Mark
 	err := row.Scan(
 		&i.ID,
@@ -583,6 +600,7 @@ func (q *Queries) UpdateMarkForTeacher(ctx context.Context, arg UpdateMarkForTea
 		&i.SubmittedAt,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.SchoolID,
 	)
 	return i, err
 }
@@ -599,18 +617,24 @@ SET
         WHEN $2 = 'approved' THEN $3::uuid
         ELSE NULL
     END
-WHERE id = $1
-RETURNING id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by
+WHERE id = $1 AND school_id = $4
+RETURNING id, student_id, teaching_assignment_id, term_id, score, status, submitted_at, approved_at, approved_by, school_id
 `
 
 type UpdateMarkStatusParams struct {
-	ID      uuid.UUID
-	Status  string
-	Column3 uuid.UUID
+	ID       uuid.UUID
+	Status   string
+	Column3  uuid.UUID
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) UpdateMarkStatus(ctx context.Context, arg UpdateMarkStatusParams) (Mark, error) {
-	row := q.db.QueryRowContext(ctx, updateMarkStatus, arg.ID, arg.Status, arg.Column3)
+	row := q.db.QueryRowContext(ctx, updateMarkStatus,
+		arg.ID,
+		arg.Status,
+		arg.Column3,
+		arg.SchoolID,
+	)
 	var i Mark
 	err := row.Scan(
 		&i.ID,
@@ -622,6 +646,7 @@ func (q *Queries) UpdateMarkStatus(ctx context.Context, arg UpdateMarkStatusPara
 		&i.SubmittedAt,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.SchoolID,
 	)
 	return i, err
 }

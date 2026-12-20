@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,18 +9,17 @@ import (
 	"github.com/IbrahimBulle/schoolmanagement/internal/auth"
 	"github.com/IbrahimBulle/schoolmanagement/internal/database"
 	"github.com/google/uuid"
-	"github.com/lib/pq"
-	"golang.org/x/crypto/bcrypt"
 )
 
 func (h *Apiconfig) CreateTeacherAccount(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	var req struct {
 		Name           string `json:"name"`
 		PhoneNumber    string `json:"phoneNumber"`
 		EmployeeNumber string `json:"employeeNumber"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -31,17 +29,12 @@ func (h *Apiconfig) CreateTeacherAccount(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "name, phone number, and employee number are required", http.StatusBadRequest)
 		return
 	}
-	if _, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-
 	password := defaultStudentPassword()
 	if !auth.IsStrongPassword(password) {
 		http.Error(w, "DEFAULT_STUDENT_PASSWORD must meet the password policy", http.StatusInternalServerError)
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := hashPassword(password)
 	if err != nil {
 		http.Error(w, "failed to create teacher account", http.StatusInternalServerError)
 		return
@@ -56,13 +49,13 @@ func (h *Apiconfig) CreateTeacherAccount(w http.ResponseWriter, r *http.Request)
 	user, err := queries.CreateUser(r.Context(), database.CreateUserParams{
 		Name:         req.Name,
 		PhoneNumber:  sql.NullString{String: req.PhoneNumber, Valid: true},
-		PasswordHash: string(hash),
+		PasswordHash: hash,
 		Role:         "teacher",
+		SchoolID:     uuid.NullUUID{UUID: school, Valid: true},
 	})
 	if err != nil {
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "users_phone_number_key" {
-			http.Error(w, "phone number is already assigned to another account", http.StatusConflict)
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			http.Error(w, "phone number is already assigned to another account in this school", http.StatusConflict)
 			return
 		}
 		http.Error(w, "failed to create teacher login account", http.StatusInternalServerError)
@@ -72,10 +65,10 @@ func (h *Apiconfig) CreateTeacherAccount(w http.ResponseWriter, r *http.Request)
 		UserID:         user.ID,
 		EmployeeNumber: req.EmployeeNumber,
 		Status:         "active",
+		SchoolID:       school,
 	})
 	if err != nil {
-		var pgErr *pq.Error
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "teachers_employee_number_key" {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
 			http.Error(w, "employee number is already assigned to another teacher", http.StatusConflict)
 			return
 		}
@@ -90,10 +83,10 @@ func (h *Apiconfig) CreateTeacherAccount(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "failed to finish teacher account setup", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	h.audit(r, school, "teacher.create", "teacher", teacher.ID.String(), map[string]any{"name": req.Name, "employeeNumber": req.EmployeeNumber})
+	writeJSONStatus(w, http.StatusCreated, map[string]any{
 		"id":              teacher.ID,
+		"userId":          user.ID,
 		"teacherName":     req.Name,
 		"phoneNumber":     req.PhoneNumber,
 		"employeeNumber":  teacher.EmployeeNumber,
@@ -101,37 +94,61 @@ func (h *Apiconfig) CreateTeacherAccount(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// CreateTeacher links an existing user to a teacher profile.
 func (h *Apiconfig) CreateTeacher(w http.ResponseWriter, r *http.Request) {
-	type Request struct {
+	school := schoolID(r)
+	var req struct {
 		UserID         string `json:"userId"`
 		EmployeeNumber string `json:"employeeNumber"`
 		Status         string `json:"status"`
 	}
-	var req Request
-	json.NewDecoder(r.Body).Decode(&req)
-	id, _ := uuid.Parse(req.UserID)
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id, err := uuid.Parse(req.UserID)
+	if err != nil {
+		http.Error(w, "invalid userId", http.StatusBadRequest)
+		return
+	}
+	status := req.Status
+	if status == "" {
+		status = "active"
+	}
+	if status != "active" && status != "inactive" {
+		http.Error(w, "invalid status", http.StatusBadRequest)
+		return
+	}
+	var exists bool
+	if err := h.DBConn.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND school_id=$2 AND role='teacher')`, id, school).Scan(&exists); err != nil || !exists {
+		http.Error(w, "teacher user not found in your school", http.StatusBadRequest)
+		return
+	}
 	teacher, err := h.DB.CreateTeacher(r.Context(), database.CreateTeacherParams{
 		UserID:         id,
-		EmployeeNumber: req.EmployeeNumber,
-		Status:         req.Status,
+		EmployeeNumber: strings.TrimSpace(req.EmployeeNumber),
+		Status:         status,
+		SchoolID:       school,
 	})
-
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			http.Error(w, "teacher profile or employee number already exists", http.StatusConflict)
+			return
+		}
 		http.Error(w, "failed to create a teacher", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(teacher)
+	h.audit(r, school, "teacher.create_profile", "teacher", teacher.ID.String(), nil)
+	writeJSONStatus(w, http.StatusCreated, teacher)
 }
 
 func (h *Apiconfig) GetAllTeachers(w http.ResponseWriter, r *http.Request) {
-	teachers, err := h.DB.GetAllTeachers(r.Context())
+	school := schoolID(r)
+	teachers, err := h.DB.GetAllTeachers(r.Context(), school)
 	if err != nil {
 		http.Error(w, "failed to get teachers", http.StatusInternalServerError)
 		return
 	}
-
 	type TeacherResponse struct {
 		ID             uuid.UUID `json:"id"`
 		UserID         uuid.UUID `json:"userId"`
@@ -140,9 +157,7 @@ func (h *Apiconfig) GetAllTeachers(w http.ResponseWriter, r *http.Request) {
 		EmployeeNumber string    `json:"employeeNumber"`
 		Status         string    `json:"status"`
 	}
-
 	response := make([]TeacherResponse, 0, len(teachers))
-
 	for _, teacher := range teachers {
 		response = append(response, TeacherResponse{
 			ID:             teacher.ID,
@@ -153,46 +168,55 @@ func (h *Apiconfig) GetAllTeachers(w http.ResponseWriter, r *http.Request) {
 			Status:         teacher.Status,
 		})
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(response)
+	writeJSON(w, response)
 }
 
 func (h *Apiconfig) GetTeacher(w http.ResponseWriter, r *http.Request) {
-	idstr := r.PathValue("id")
-	id, err := uuid.Parse(idstr)
+	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "invalid teacher ID", http.StatusBadRequest)
 		return
 	}
-	teacher, err := h.DB.GetTeacher(r.Context(), id)
+	teacher, err := h.DB.GetTeacher(r.Context(), database.GetTeacherParams{ID: id, SchoolID: schoolID(r)})
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "teacher not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "failed to get the teacher", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(teacher)
+	writeJSON(w, teacher)
 }
 
 func (h *Apiconfig) UpdateTeacher(w http.ResponseWriter, r *http.Request) {
-	type Request struct {
+	school := schoolID(r)
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid teacher ID", http.StatusBadRequest)
+		return
+	}
+	var req struct {
 		Id     string `json:"id"`
 		Status string `json:"status"`
 	}
-	req := Request{}
-	json.NewDecoder(r.Body).Decode(&req)
-	id, _ := uuid.Parse(req.Id)
-	teacher, err := h.DB.UpdateTeacher(r.Context(), database.UpdateTeacherParams{
-		ID:     id,
-		Status: req.Status,
-	})
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Status != "active" && req.Status != "inactive" {
+		http.Error(w, "status must be active or inactive", http.StatusBadRequest)
+		return
+	}
+	teacher, err := h.DB.UpdateTeacher(r.Context(), database.UpdateTeacherParams{ID: id, Status: req.Status, SchoolID: school})
 	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			http.Error(w, "teacher not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "failed to update teacher", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(teacher)
+	h.audit(r, school, "teacher.update", "teacher", id.String(), map[string]any{"status": req.Status})
+	writeJSON(w, teacher)
 }

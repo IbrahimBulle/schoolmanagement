@@ -4,19 +4,26 @@ INSERT INTO marks (
     teaching_assignment_id,
     term_id,
     score,
-    status
+    status,
+    school_id
 )
 SELECT
     s.id,
     ta.id,
     sqlc.arg(term_id),
     sqlc.arg(score),
-    'pending'
+    'pending',
+    ta.school_id
 FROM teaching_assignments ta
 JOIN students s
     ON s.id = sqlc.arg(student_id)
+   AND s.school_id = ta.school_id
+JOIN terms te
+    ON te.id = sqlc.arg(term_id)
+   AND te.school_id = ta.school_id
 WHERE ta.teacher_id = sqlc.arg(teacher_id)
   AND ta.unit_id = sqlc.arg(unit_id)
+  AND ta.school_id = sqlc.arg(school_id)
   AND s.class_id = ta.class_id
 ON CONFLICT (student_id, teaching_assignment_id, term_id)
 DO UPDATE SET
@@ -48,22 +55,19 @@ JOIN users u ON s.user_id = u.id
 JOIN teaching_assignments ta ON m.teaching_assignment_id = ta.id
 JOIN units un ON ta.unit_id = un.id
 JOIN terms t ON m.term_id = t.id
+WHERE m.school_id = sqlc.arg(school_id)
 ORDER BY m.submitted_at DESC;
 
 -- name: GetMark :one
 SELECT *
 FROM marks
-WHERE id = $1
+WHERE id = $1 AND school_id = sqlc.arg(school_id)
 LIMIT 1;
-
-
-
-
 
 -- name: GetMarksByStudent :many
 SELECT *
 FROM marks
-WHERE student_id = $1
+WHERE student_id = $1 AND school_id = sqlc.arg(school_id)
 ORDER BY submitted_at DESC;
 
 
@@ -72,32 +76,36 @@ SELECT *
 FROM marks
 WHERE student_id = $1
   AND term_id = $2
+  AND school_id = sqlc.arg(school_id)
 ORDER BY submitted_at DESC;
 
 
 -- name: GetMarksByClass :many
-SELECT *
+SELECT m.*
 FROM marks m
 JOIN teaching_assignments ta
     ON m.teaching_assignment_id = ta.id
 WHERE ta.class_id = $1
+  AND m.school_id = sqlc.arg(school_id)
 ORDER BY m.submitted_at DESC;
 
 
 -- name: GetMarksByClassAndTerm :many
-SELECT *
+SELECT m.*
 FROM marks m
 JOIN teaching_assignments ta
     ON m.teaching_assignment_id = ta.id
 WHERE ta.class_id = $1
   AND m.term_id = $2
+  AND m.school_id = sqlc.arg(school_id)
 ORDER BY m.submitted_at DESC;
 
 
 -- name: GetMarksByTeachingAssignment :many
 SELECT *
 FROM marks
-WHERE teaching_assignment_id = $1
+WHERE teaching_assignment_id = sqlc.arg(teaching_assignment_id)
+  AND school_id = sqlc.arg(school_id)
 ORDER BY submitted_at DESC;
 
 
@@ -106,6 +114,7 @@ SELECT *
 FROM marks
 WHERE teaching_assignment_id = $1
   AND term_id = $2
+  AND school_id = sqlc.arg(school_id)
 ORDER BY submitted_at DESC;
 
 -- name: UpdateMarkForTeacher :one
@@ -115,6 +124,7 @@ FROM teaching_assignments AS ta,
      teachers AS t,
      students AS s
 WHERE m.id = sqlc.arg(mark_id)
+  AND m.school_id = sqlc.arg(school_id)
   AND m.teaching_assignment_id = ta.id
   AND ta.teacher_id = t.id
   AND s.id = m.student_id
@@ -135,13 +145,13 @@ SET
         WHEN $2 = 'approved' THEN $3::uuid
         ELSE NULL
     END
-WHERE id = $1
+WHERE id = $1 AND school_id = sqlc.arg(school_id)
 RETURNING *;
 
 
 -- name: DeleteMark :exec
 DELETE FROM marks
-WHERE id = $1;
+WHERE id = $1 AND school_id = sqlc.arg(school_id);
 
 -- name: GetMyApprovedMarksByTerm :many
 SELECT
@@ -156,5 +166,7 @@ JOIN units u ON u.id = ta.unit_id
 JOIN students s ON s.id = m.student_id
 WHERE s.user_id = $1
   AND m.term_id = $2
+  AND s.school_id = sqlc.arg(school_id)
+  AND m.school_id = sqlc.arg(school_id)
   AND m.status = 'approved'
 ORDER BY u.name;

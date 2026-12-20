@@ -13,8 +13,8 @@ import (
 )
 
 const createUser = `-- name: CreateUser :one
-insert into users(name,phone_number,password_hash,role)values($1,$2,$3,$4)
-returning id, name, phone_number, password_hash, role, created_at
+insert into users(name,phone_number,password_hash,role,school_id)values($1,$2,$3,$4,$5)
+returning id, name, phone_number, password_hash, role, created_at, school_id, active
 `
 
 type CreateUserParams struct {
@@ -22,6 +22,7 @@ type CreateUserParams struct {
 	PhoneNumber  sql.NullString
 	PasswordHash string
 	Role         string
+	SchoolID     uuid.NullUUID
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -30,6 +31,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.PhoneNumber,
 		arg.PasswordHash,
 		arg.Role,
+		arg.SchoolID,
 	)
 	var i User
 	err := row.Scan(
@@ -39,16 +41,18 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.PasswordHash,
 		&i.Role,
 		&i.CreatedAt,
+		&i.SchoolID,
+		&i.Active,
 	)
 	return i, err
 }
 
 const getAllUsers = `-- name: GetAllUsers :many
-select id, name, phone_number, password_hash, role, created_at from users
+select id, name, phone_number, password_hash, role, created_at, school_id, active from users where school_id=$1
 `
 
-func (q *Queries) GetAllUsers(ctx context.Context) ([]User, error) {
-	rows, err := q.db.QueryContext(ctx, getAllUsers)
+func (q *Queries) GetAllUsers(ctx context.Context, schoolID uuid.NullUUID) ([]User, error) {
+	rows, err := q.db.QueryContext(ctx, getAllUsers, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +67,8 @@ func (q *Queries) GetAllUsers(ctx context.Context) ([]User, error) {
 			&i.PasswordHash,
 			&i.Role,
 			&i.CreatedAt,
+			&i.SchoolID,
+			&i.Active,
 		); err != nil {
 			return nil, err
 		}
@@ -78,13 +84,18 @@ func (q *Queries) GetAllUsers(ctx context.Context) ([]User, error) {
 }
 
 const getStudentByAdminNumber = `-- name: GetStudentByAdminNumber :one
-SELECT id, user_id, class_id, admission_number, parent_phone_number, status, created_at
+SELECT id, user_id, class_id, admission_number, parent_phone_number, status, created_at, school_id
 FROM students
-WHERE admission_number = $1
+WHERE admission_number = $1 AND school_id = $2
 `
 
-func (q *Queries) GetStudentByAdminNumber(ctx context.Context, admissionNumber string) (Student, error) {
-	row := q.db.QueryRowContext(ctx, getStudentByAdminNumber, admissionNumber)
+type GetStudentByAdminNumberParams struct {
+	AdmissionNumber string
+	SchoolID        uuid.UUID
+}
+
+func (q *Queries) GetStudentByAdminNumber(ctx context.Context, arg GetStudentByAdminNumberParams) (Student, error) {
+	row := q.db.QueryRowContext(ctx, getStudentByAdminNumber, arg.AdmissionNumber, arg.SchoolID)
 	var i Student
 	err := row.Scan(
 		&i.ID,
@@ -94,18 +105,24 @@ func (q *Queries) GetStudentByAdminNumber(ctx context.Context, admissionNumber s
 		&i.ParentPhoneNumber,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getStudentByUserID = `-- name: GetStudentByUserID :one
-SELECT id, user_id, class_id, admission_number, parent_phone_number, status, created_at
+SELECT id, user_id, class_id, admission_number, parent_phone_number, status, created_at, school_id
 FROM students
-WHERE user_id = $1
+WHERE user_id = $1 AND school_id = $2
 `
 
-func (q *Queries) GetStudentByUserID(ctx context.Context, userID uuid.UUID) (Student, error) {
-	row := q.db.QueryRowContext(ctx, getStudentByUserID, userID)
+type GetStudentByUserIDParams struct {
+	UserID   uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetStudentByUserID(ctx context.Context, arg GetStudentByUserIDParams) (Student, error) {
+	row := q.db.QueryRowContext(ctx, getStudentByUserID, arg.UserID, arg.SchoolID)
 	var i Student
 	err := row.Scan(
 		&i.ID,
@@ -115,12 +132,13 @@ func (q *Queries) GetStudentByUserID(ctx context.Context, userID uuid.UUID) (Stu
 		&i.ParentPhoneNumber,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getUser = `-- name: GetUser :one
-SELECT id, name, phone_number, password_hash, role, created_at
+SELECT id, name, phone_number, password_hash, role, created_at, school_id, active
 FROM users
 WHERE id = $1
 `
@@ -135,16 +153,23 @@ func (q *Queries) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.PasswordHash,
 		&i.Role,
 		&i.CreatedAt,
+		&i.SchoolID,
+		&i.Active,
 	)
 	return i, err
 }
 
 const getUserByPhone = `-- name: GetUserByPhone :one
-select id, name, phone_number, password_hash, role, created_at from users where phone_number=$1
+select id, name, phone_number, password_hash, role, created_at, school_id, active from users where phone_number=$1 and school_id=$2
 `
 
-func (q *Queries) GetUserByPhone(ctx context.Context, phoneNumber sql.NullString) (User, error) {
-	row := q.db.QueryRowContext(ctx, getUserByPhone, phoneNumber)
+type GetUserByPhoneParams struct {
+	PhoneNumber sql.NullString
+	SchoolID    uuid.NullUUID
+}
+
+func (q *Queries) GetUserByPhone(ctx context.Context, arg GetUserByPhoneParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, getUserByPhone, arg.PhoneNumber, arg.SchoolID)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -153,6 +178,8 @@ func (q *Queries) GetUserByPhone(ctx context.Context, phoneNumber sql.NullString
 		&i.PasswordHash,
 		&i.Role,
 		&i.CreatedAt,
+		&i.SchoolID,
+		&i.Active,
 	)
 	return i, err
 }

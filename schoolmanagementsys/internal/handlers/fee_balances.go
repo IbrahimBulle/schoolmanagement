@@ -1,4 +1,3 @@
-
 package handlers
 
 import (
@@ -7,99 +6,120 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/IbrahimBulle/schoolmanagement/internal/database"
 	"github.com/google/uuid"
 	"github.com/jung-kurt/gofpdf"
 )
 
-func (h *Apiconfig) DownloadFeeBalancesPDF(
-	w http.ResponseWriter,
-	r *http.Request,
-) {
-	// Get the fee structure ID from the URL.
-	id, err := uuid.Parse(r.PathValue("id"))
+func getFeeStructureParams(id, school uuid.UUID) database.GetFeeStructureParams {
+	return database.GetFeeStructureParams{ID: id, SchoolID: school}
+}
+
+func getFeeStructureItemsParams(id, school uuid.UUID) database.GetFeeStructureItemsParams {
+	return database.GetFeeStructureItemsParams{FeeStructureID: id, SchoolID: school}
+}
+
+func dbFeeStructureItemsParams(id, school uuid.UUID) database.GetFeeStructureItemsParams {
+	return database.GetFeeStructureItemsParams{FeeStructureID: id, SchoolID: school}
+}
+
+// DownloadFeeBalancesPDF returns a PDF of one fee structure (legacy alias).
+func (h *Apiconfig) DownloadFeeBalancesPDF(w http.ResponseWriter, r *http.Request) {
+	h.DownloadFeeStructurePDF(w, r)
+}
+
+func (h *Apiconfig) DownloadClassFeeBalancesPDF(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
+	classID, err := uuid.Parse(r.PathValue("classId"))
 	if err != nil {
-		http.Error(w, "invalid fee structure ID", http.StatusBadRequest)
+		http.Error(w, "invalid class ID", http.StatusBadRequest)
 		return
 	}
-
-	// Fetch the fee structure.
-	feeStructure, err := h.DB.GetFeeStructure(r.Context(), id)
+	var className string
+	err = h.DBConn.QueryRowContext(r.Context(), `SELECT name FROM classes WHERE id=$1 AND school_id=$2`, classID, school).Scan(&className)
 	if err != nil {
-		http.Error(w, "failed to fetch fee structure", http.StatusInternalServerError)
+		http.Error(w, "class not found", http.StatusNotFound)
 		return
 	}
-
-	// Fetch its fee items.
-	items, err := h.DB.GetFeeStructureItems(r.Context(), id)
+	schoolName := h.schoolName(r, school)
+	balances, err := h.DB.GetClassFeeBalances(r.Context(), database.GetClassFeeBalancesParams{ClassID: classID, SchoolID: school})
 	if err != nil {
-		http.Error(w, "failed to fetch fee items", http.StatusInternalServerError)
+		http.Error(w, "failed to load class fee balances", http.StatusInternalServerError)
 		return
 	}
-
-	// Create the PDF.
-	pdf := gofpdf.New("P", "mm", "A4", "")
+	pdf := gofpdf.New("L", "mm", "A4", "")
 	pdf.SetMargins(15, 15, 15)
 	pdf.SetAutoPageBreak(true, 15)
 	pdf.AddPage()
-
-	// Document heading.
 	pdf.SetFont("Arial", "B", 18)
-	pdf.CellFormat(180, 12, "SCHOOL FEES STRUCTURE", "", 1, "C", false, 0, "")
-	pdf.Ln(3)
-
+	pdf.CellFormat(267, 11, schoolName+" - STUDENT FEE BALANCES", "", 1, "L", false, 0, "")
 	pdf.SetFont("Arial", "", 11)
-	pdf.CellFormat(180, 8, fmt.Sprintf("Fee Structure: %s", feeStructure.Name), "", 1, "L", false, 0, "")
-	pdf.CellFormat(180, 8, fmt.Sprintf("Reference: %s", id.String()), "", 1, "L", false, 0, "")
+	pdf.CellFormat(267, 8, fmt.Sprintf("Class: %s", className), "", 1, "L", false, 0, "")
 	pdf.Ln(5)
-
-	// Table headings.
+	widths := []float64{57, 48, 47, 47, 55}
+	headers := []string{"Student", "Admission number", "Billed (KES)", "Paid (KES)", "Remaining (KES)"}
+	pdf.SetFillColor(226, 240, 228)
+	pdf.SetDrawColor(190, 211, 194)
+	pdf.SetTextColor(37, 73, 58)
 	pdf.SetFont("Arial", "B", 10)
-	pdf.CellFormat(25, 9, "Code", "1", 0, "C", false, 0, "")
-	pdf.CellFormat(85, 9, "Description", "1", 0, "C", false, 0, "")
-	pdf.CellFormat(60, 9, "Amount (KES)", "1", 1, "C", false, 0, "")
-
-	// Fee items and total.
-	pdf.SetFont("Arial", "", 10)
-	total := 0.0
-
-	for _, item := range items {
-		amount, err := strconv.ParseFloat(item.Amount, 64)
-		if err != nil {
-			http.Error(w, "invalid amount in fee structure", http.StatusInternalServerError)
+	for i, heading := range headers {
+		pdf.CellFormat(widths[i], 9, heading, "1", 0, "L", true, 0, "")
+	}
+	pdf.Ln(-1)
+	pdf.SetTextColor(35, 45, 39)
+	pdf.SetFont("Arial", "", 9)
+	var billedTotal, paidTotal, remainingTotal float64
+	for _, balance := range balances {
+		billed, parseErr := strconv.ParseFloat(balance.TotalFees, 64)
+		if parseErr != nil {
+			http.Error(w, "invalid billed amount in class balances", http.StatusInternalServerError)
 			return
 		}
-
-		total += amount
-
-		pdf.CellFormat(25, 9, item.Code, "1", 0, "L", false, 0, "")
-		pdf.CellFormat(85, 9, item.Description, "1", 0, "L", false, 0, "")
-		pdf.CellFormat(60, 9, fmt.Sprintf("%.2f", amount), "1", 1, "R", false, 0, "")
+		paid, parseErr := strconv.ParseFloat(balance.AmountPaid, 64)
+		if parseErr != nil {
+			http.Error(w, "invalid paid amount in class balances", http.StatusInternalServerError)
+			return
+		}
+		remaining, parseErr := strconv.ParseFloat(balance.OutstandingBalance, 64)
+		if parseErr != nil {
+			http.Error(w, "invalid remaining amount in class balances", http.StatusInternalServerError)
+			return
+		}
+		billedTotal += billed
+		paidTotal += paid
+		remainingTotal += remaining
+		values := []string{balance.StudentName, balance.AdmissionNumber, fmt.Sprintf("%.2f", billed), fmt.Sprintf("%.2f", paid), fmt.Sprintf("%.2f", remaining)}
+		for i, value := range values {
+			alignment := "L"
+			if i >= 2 {
+				alignment = "R"
+			}
+			pdf.CellFormat(widths[i], 8, value, "1", 0, alignment, false, 0, "")
+		}
+		pdf.Ln(-1)
 	}
-
-	// Total payable.
-	pdf.SetFont("Arial", "B", 11)
-	pdf.CellFormat(110, 10, "TOTAL PAYABLE (KES)", "1", 0, "R", false, 0, "")
-	pdf.CellFormat(60, 10, fmt.Sprintf("%.2f", total), "1", 1, "R", false, 0, "")
-
-	// Footer.
-	pdf.Ln(10)
-	pdf.SetFont("Arial", "I", 9)
-	pdf.CellFormat(180, 7, "Please keep this fee structure for your records.", "", 1, "C", false, 0, "")
-
-	// Write PDF into memory before sending it to the browser.
-	var buffer bytes.Buffer
-	if err := pdf.Output(&buffer); err != nil {
+	pdf.SetFont("Arial", "B", 10)
+	pdf.CellFormat(widths[0]+widths[1], 9, "TOTAL", "1", 0, "R", true, 0, "")
+	pdf.CellFormat(widths[2], 9, fmt.Sprintf("%.2f", billedTotal), "1", 0, "R", true, 0, "")
+	pdf.CellFormat(widths[3], 9, fmt.Sprintf("%.2f", paidTotal), "1", 0, "R", true, 0, "")
+	pdf.CellFormat(widths[4], 9, fmt.Sprintf("%.2f", remainingTotal), "1", 1, "R", true, 0, "")
+	var output bytes.Buffer
+	if err := pdf.Output(&output); err != nil {
 		http.Error(w, "failed to generate PDF", http.StatusInternalServerError)
 		return
 	}
-
-	// Tell the browser to download the PDF.
 	w.Header().Set("Content-Type", "application/pdf")
-	w.Header().Set(
-		"Content-Disposition",
-		fmt.Sprintf(`attachment; filename="fee-structure-%s.pdf"`, id.String()),
-	)
-	w.Header().Set("Content-Length", strconv.Itoa(buffer.Len()))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="class-fee-balances-%s.pdf"`, classID))
+	w.Header().Set("Content-Length", strconv.Itoa(output.Len()))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buffer.Bytes())
+	_, _ = w.Write(output.Bytes())
+}
+
+func (h *Apiconfig) schoolName(r *http.Request, school uuid.UUID) string {
+	var name string
+	_ = h.DBConn.QueryRowContext(r.Context(), `SELECT name FROM schools WHERE id=$1`, school).Scan(&name)
+	if name == "" {
+		name = "School"
+	}
+	return name
 }

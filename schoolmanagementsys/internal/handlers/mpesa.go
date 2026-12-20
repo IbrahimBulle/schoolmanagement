@@ -203,7 +203,7 @@ func (h *Apiconfig) sendSTKPush(ctx context.Context, cfg mpesaConfig, token, pho
 	return result, nil
 }
 
-func (h *Apiconfig) startMPesaPayment(ctx context.Context, accountID uuid.UUID, amountText, phoneText string) (map[string]any, int, error) {
+func (h *Apiconfig) startMPesaPayment(ctx context.Context, schoolID, accountID uuid.UUID, amountText, phoneText string) (map[string]any, int, error) {
 	cfg, err := loadMPesaConfig()
 	if err != nil {
 		return nil, http.StatusServiceUnavailable, err
@@ -217,7 +217,7 @@ func (h *Apiconfig) startMPesaPayment(ctx context.Context, accountID uuid.UUID, 
 		return nil, http.StatusBadRequest, err
 	}
 	var balanceText string
-	err = h.DBConn.QueryRowContext(ctx, `SELECT (sfa.amount_due-COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'),0))::text FROM student_fee_accounts sfa LEFT JOIN payments p ON p.student_fee_account_id=sfa.id WHERE sfa.id=$1 GROUP BY sfa.id`, accountID).Scan(&balanceText)
+	err = h.DBConn.QueryRowContext(ctx, `SELECT (sfa.amount_due-COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'),0))::text FROM student_fee_accounts sfa LEFT JOIN payments p ON p.student_fee_account_id=sfa.id WHERE sfa.id=$1 AND sfa.school_id=$2 GROUP BY sfa.id`, accountID, schoolID).Scan(&balanceText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, http.StatusNotFound, errors.New("fee account not found")
 	}
@@ -231,17 +231,30 @@ func (h *Apiconfig) startMPesaPayment(ctx context.Context, accountID uuid.UUID, 
 	if float64(amount) > balance {
 		return nil, http.StatusBadRequest, fmt.Errorf("payment exceeds the outstanding balance of KES %.2f", balance)
 	}
+	var duplicatePending bool
+	if err := h.DBConn.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM payments
+			WHERE student_fee_account_id=$1 AND school_id=$2 AND status='pending' AND method='mpesa'
+			  AND amount=$3 AND created_at > NOW() - INTERVAL '2 minutes'
+		)`, accountID, schoolID, strconv.FormatInt(amount, 10)).Scan(&duplicatePending); err != nil {
+		return nil, http.StatusInternalServerError, errors.New("could not check pending payments")
+	}
+	if duplicatePending {
+		return nil, http.StatusConflict, errors.New("an M-Pesa request for this amount is already in progress; approve it on your phone or wait two minutes")
+	}
 	payment, err := h.DB.CreatePayment(ctx, database.CreatePaymentParams{
 		StudentFeeAccountID: accountID,
 		Amount:              strconv.FormatInt(amount, 10),
 		Method:              "mpesa",
 		PhoneNumber:         sql.NullString{String: phone, Valid: true},
+		SchoolID:            schoolID,
 	})
 	if err != nil {
 		return nil, http.StatusInternalServerError, errors.New("could not create pending payment")
 	}
 	failPayment := func(reason error) (map[string]any, int, error) {
-		_, _ = h.DB.UpdatePaymentStatus(ctx, database.UpdatePaymentStatusParams{ID: payment.ID, Status: "failed"})
+		_, _ = h.DBConn.ExecContext(ctx, `UPDATE payments SET status='failed' WHERE id=$1`, payment.ID)
 		return nil, http.StatusBadGateway, reason
 	}
 	token, err := h.mpesaAccessToken(ctx, cfg)

@@ -1,29 +1,31 @@
 -- name: CreateUnit :one
-insert into units(name) values($1)
+insert into units(name,school_id) values($1,sqlc.arg(school_id))
 returning *;
 
 -- name: GetAllUnits :many
-select * FROM units;
+select * FROM units where school_id=sqlc.arg(school_id) order by name;
 
 -- name: UpdateUnit :one
-update units 
+update units
 set name =$2
-where id=$1
+where id=$1 and school_id=sqlc.arg(school_id)
 returning *;
 
 -- name: DeleteUnit :exec
-Delete from units where id=$1;
+Delete from units where id=$1 and school_id=sqlc.arg(school_id);
 
 -- name: AssignAllClassUnitsToStudent :exec
 INSERT INTO student_units (
     student_id,
-    unit_id
+    unit_id,
+    school_id
 )
 SELECT
     s.id,
-    u.id
+    u.id,
+    s.school_id
 FROM students s
-JOIN units u ON u.class_id = s.class_id
+JOIN units u ON u.class_id = s.class_id AND u.school_id = s.school_id
 WHERE s.id = $1
 ON CONFLICT (student_id, unit_id) DO NOTHING;
 

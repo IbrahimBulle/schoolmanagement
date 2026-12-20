@@ -6,15 +6,42 @@ package database
 
 import (
 	"database/sql"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
 
+type AuditLog struct {
+	ID         int64
+	SchoolID   uuid.NullUUID
+	UserID     uuid.NullUUID
+	ActorRole  string
+	Action     string
+	EntityType string
+	EntityID   string
+	Details    json.RawMessage
+	Ip         string
+	CreatedAt  time.Time
+}
+
+type BackupRecord struct {
+	ID           uuid.UUID
+	Scope        string
+	SchoolID     uuid.NullUUID
+	Filename     string
+	SizeBytes    int64
+	Status       string
+	ErrorMessage string
+	CreatedBy    uuid.NullUUID
+	CreatedAt    time.Time
+}
+
 type Class struct {
 	ID        uuid.UUID
 	Name      string
 	CreatedAt time.Time
+	SchoolID  uuid.UUID
 }
 
 type FeeStructure struct {
@@ -23,6 +50,7 @@ type FeeStructure struct {
 	TermID    uuid.UUID
 	Name      string
 	CreatedAt time.Time
+	SchoolID  uuid.UUID
 }
 
 type FeeStructureItem struct {
@@ -32,6 +60,7 @@ type FeeStructureItem struct {
 	Description    string
 	Amount         string
 	CreatedAt      time.Time
+	SchoolID       uuid.UUID
 }
 
 type FeeTemplate struct {
@@ -41,6 +70,7 @@ type FeeTemplate struct {
 	Active    bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	SchoolID  uuid.UUID
 }
 
 type FeeTemplateItem struct {
@@ -50,6 +80,7 @@ type FeeTemplateItem struct {
 	Description   string
 	Amount        string
 	CreatedAt     time.Time
+	SchoolID      uuid.UUID
 }
 
 type GradingScale struct {
@@ -60,6 +91,24 @@ type GradingScale struct {
 	MaxScore         int32
 	Points           int32
 	CreatedAt        time.Time
+	SchoolID         uuid.UUID
+}
+
+type GuardianLink struct {
+	SchoolID     uuid.UUID
+	PortalUserID uuid.UUID
+	StudentID    uuid.UUID
+	CreatedAt    time.Time
+}
+
+type LoginEvent struct {
+	ID         int64
+	SchoolID   uuid.NullUUID
+	UserID     uuid.NullUUID
+	Success    bool
+	Identifier string
+	Ip         string
+	CreatedAt  time.Time
 }
 
 type Mark struct {
@@ -72,6 +121,7 @@ type Mark struct {
 	SubmittedAt          time.Time
 	ApprovedAt           sql.NullTime
 	ApprovedBy           uuid.NullUUID
+	SchoolID             uuid.UUID
 }
 
 type MpesaPaymentAttempt struct {
@@ -95,6 +145,50 @@ type Payment struct {
 	PhoneNumber          sql.NullString
 	CreatedAt            time.Time
 	CompletedAt          sql.NullTime
+	SchoolID             uuid.UUID
+}
+
+type PlatformInvoice struct {
+	ID          uuid.UUID
+	SchoolID    uuid.UUID
+	PlanID      uuid.NullUUID
+	Description string
+	Amount      string
+	DueDate     sql.NullTime
+	Status      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type PlatformPayment struct {
+	ID        uuid.UUID
+	SchoolID  uuid.UUID
+	InvoiceID uuid.NullUUID
+	Amount    string
+	Method    string
+	Reference string
+	Status    string
+	PaidAt    time.Time
+	Notes     string
+	CreatedAt time.Time
+}
+
+type School struct {
+	ID                    uuid.UUID
+	Name                  string
+	Code                  string
+	Level                 string
+	Location              string
+	Contact               string
+	Logo                  string
+	Status                string
+	PlanID                uuid.NullUUID
+	SubscriptionStatus    string
+	SubscriptionStartedAt sql.NullTime
+	SubscriptionExpiresAt sql.NullTime
+	SetupCompleted        bool
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
 }
 
 type Student struct {
@@ -105,6 +199,7 @@ type Student struct {
 	ParentPhoneNumber string
 	Status            string
 	CreatedAt         time.Time
+	SchoolID          uuid.UUID
 }
 
 type StudentFeeAccount struct {
@@ -113,6 +208,7 @@ type StudentFeeAccount struct {
 	FeeStructureID uuid.UUID
 	AmountDue      string
 	CreatedAt      time.Time
+	SchoolID       uuid.UUID
 }
 
 type StudentFeeAccountItem struct {
@@ -123,11 +219,23 @@ type StudentFeeAccountItem struct {
 	Amount               string
 	SourceTemplateItemID uuid.NullUUID
 	CreatedAt            time.Time
+	SchoolID             uuid.UUID
 }
 
 type StudentUnit struct {
 	StudentID uuid.UUID
 	UnitID    uuid.UUID
+	SchoolID  uuid.UUID
+}
+
+type SubscriptionPlan struct {
+	ID           uuid.UUID
+	Name         string
+	Description  string
+	Price        string
+	BillingCycle string
+	Active       bool
+	CreatedAt    time.Time
 }
 
 type Teacher struct {
@@ -136,6 +244,7 @@ type Teacher struct {
 	EmployeeNumber string
 	Status         string
 	CreatedAt      time.Time
+	SchoolID       uuid.UUID
 }
 
 type TeachingAssignment struct {
@@ -144,6 +253,7 @@ type TeachingAssignment struct {
 	ClassID   uuid.UUID
 	UnitID    uuid.UUID
 	CreatedAt time.Time
+	SchoolID  uuid.UUID
 }
 
 type Term struct {
@@ -154,6 +264,7 @@ type Term struct {
 	EndDate   time.Time
 	Status    string
 	CreatedAt time.Time
+	SchoolID  uuid.UUID
 }
 
 type Unit struct {
@@ -161,6 +272,7 @@ type Unit struct {
 	Name      string
 	CreatedAt time.Time
 	ClassID   uuid.NullUUID
+	SchoolID  uuid.UUID
 }
 
 type User struct {
@@ -170,6 +282,8 @@ type User struct {
 	PasswordHash string
 	Role         string
 	CreatedAt    time.Time
+	SchoolID     uuid.NullUUID
+	Active       bool
 }
 
 type UserPasswordState struct {

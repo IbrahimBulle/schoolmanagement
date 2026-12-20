@@ -12,35 +12,55 @@ import (
 )
 
 const createClass = `-- name: CreateClass :one
-insert into classes(name) values($1)
-returning id, name, created_at
+insert into classes(name,school_id) values($1,$2)
+returning id, name, created_at, school_id
 `
 
-func (q *Queries) CreateClass(ctx context.Context, name string) (Class, error) {
-	row := q.db.QueryRowContext(ctx, createClass, name)
+type CreateClassParams struct {
+	Name     string
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) CreateClass(ctx context.Context, arg CreateClassParams) (Class, error) {
+	row := q.db.QueryRowContext(ctx, createClass, arg.Name, arg.SchoolID)
 	var i Class
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.SchoolID,
+	)
 	return i, err
 }
 
 const deleteClass = `-- name: DeleteClass :one
-Delete from classes where id=$1
-returning id, name, created_at
+Delete from classes where id=$1 and school_id=$2
+returning id, name, created_at, school_id
 `
 
-func (q *Queries) DeleteClass(ctx context.Context, id uuid.UUID) (Class, error) {
-	row := q.db.QueryRowContext(ctx, deleteClass, id)
+type DeleteClassParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteClass(ctx context.Context, arg DeleteClassParams) (Class, error) {
+	row := q.db.QueryRowContext(ctx, deleteClass, arg.ID, arg.SchoolID)
 	var i Class
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.SchoolID,
+	)
 	return i, err
 }
 
 const getAllClasses = `-- name: GetAllClasses :many
-select id, name, created_at from classes
+select id, name, created_at, school_id from classes where school_id=$1 order by name
 `
 
-func (q *Queries) GetAllClasses(ctx context.Context) ([]Class, error) {
-	rows, err := q.db.QueryContext(ctx, getAllClasses)
+func (q *Queries) GetAllClasses(ctx context.Context, schoolID uuid.UUID) ([]Class, error) {
+	rows, err := q.db.QueryContext(ctx, getAllClasses, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +68,12 @@ func (q *Queries) GetAllClasses(ctx context.Context) ([]Class, error) {
 	var items []Class
 	for rows.Next() {
 		var i Class
-		if err := rows.Scan(&i.ID, &i.Name, &i.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.SchoolID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -71,6 +96,7 @@ SELECT
 FROM students s
 JOIN users u ON u.id = s.user_id
 WHERE s.class_id = $2
+  AND s.school_id = $3
   AND EXISTS (
       SELECT 1
       FROM teaching_assignments ta
@@ -82,8 +108,9 @@ ORDER BY u.name
 `
 
 type GetStudentsInMyAssignedClassParams struct {
-	UserID  uuid.UUID
-	ClassID uuid.NullUUID
+	UserID   uuid.UUID
+	ClassID  uuid.NullUUID
+	SchoolID uuid.UUID
 }
 
 type GetStudentsInMyAssignedClassRow struct {
@@ -94,7 +121,7 @@ type GetStudentsInMyAssignedClassRow struct {
 }
 
 func (q *Queries) GetStudentsInMyAssignedClass(ctx context.Context, arg GetStudentsInMyAssignedClassParams) ([]GetStudentsInMyAssignedClassRow, error) {
-	rows, err := q.db.QueryContext(ctx, getStudentsInMyAssignedClass, arg.UserID, arg.ClassID)
+	rows, err := q.db.QueryContext(ctx, getStudentsInMyAssignedClass, arg.UserID, arg.ClassID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -129,16 +156,22 @@ FROM teaching_assignments ta
 JOIN teachers t ON t.id = ta.teacher_id
 JOIN classes c ON c.id = ta.class_id
 WHERE t.user_id = $1
+  AND ta.school_id = $2
 ORDER BY c.name
 `
+
+type GetTeacherClassesByUserIDParams struct {
+	UserID   uuid.UUID
+	SchoolID uuid.UUID
+}
 
 type GetTeacherClassesByUserIDRow struct {
 	ID   uuid.UUID
 	Name string
 }
 
-func (q *Queries) GetTeacherClassesByUserID(ctx context.Context, userID uuid.UUID) ([]GetTeacherClassesByUserIDRow, error) {
-	rows, err := q.db.QueryContext(ctx, getTeacherClassesByUserID, userID)
+func (q *Queries) GetTeacherClassesByUserID(ctx context.Context, arg GetTeacherClassesByUserIDParams) ([]GetTeacherClassesByUserIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, getTeacherClassesByUserID, arg.UserID, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -163,18 +196,24 @@ func (q *Queries) GetTeacherClassesByUserID(ctx context.Context, userID uuid.UUI
 const updateClass = `-- name: UpdateClass :one
 UPDATE classes
 SET name = $2
-WHERE id = $1
-RETURNING id, name, created_at
+WHERE id = $1 AND school_id = $3
+RETURNING id, name, created_at, school_id
 `
 
 type UpdateClassParams struct {
-	ID   uuid.UUID
-	Name string
+	ID       uuid.UUID
+	Name     string
+	SchoolID uuid.UUID
 }
 
 func (q *Queries) UpdateClass(ctx context.Context, arg UpdateClassParams) (Class, error) {
-	row := q.db.QueryRowContext(ctx, updateClass, arg.ID, arg.Name)
+	row := q.db.QueryRowContext(ctx, updateClass, arg.ID, arg.Name, arg.SchoolID)
 	var i Class
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.SchoolID,
+	)
 	return i, err
 }

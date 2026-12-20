@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/IbrahimBulle/schoolmanagement/internal/auth"
 	"github.com/google/uuid"
-	"golang.org/x/crypto/bcrypt"
 )
 
 type feeTemplate struct {
@@ -33,9 +31,13 @@ type feeTemplateItem struct {
 }
 
 func (h *Apiconfig) GetFeeTemplates(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.DBConn.QueryContext(r.Context(), `SELECT ft.id, ft.class_id, c.name, ft.name, ft.active FROM fee_templates ft JOIN classes c ON c.id=ft.class_id ORDER BY c.name, ft.name`)
+	school := schoolID(r)
+	rows, err := h.DBConn.QueryContext(r.Context(), `
+		SELECT ft.id, ft.class_id, c.name, ft.name, ft.active
+		FROM fee_templates ft JOIN classes c ON c.id=ft.class_id
+		WHERE ft.school_id=$1 ORDER BY c.name, ft.name`, school)
 	if err != nil {
-		http.Error(w, "failed to load fee templates", 500)
+		http.Error(w, "failed to load fee templates", http.StatusInternalServerError)
 		return
 	}
 	defer rows.Close()
@@ -43,25 +45,32 @@ func (h *Apiconfig) GetFeeTemplates(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var x feeTemplate
 		if err := rows.Scan(&x.ID, &x.ClassID, &x.ClassName, &x.Name, &x.Active); err != nil {
-			http.Error(w, "failed to read fee templates", 500)
+			http.Error(w, "failed to read fee templates", http.StatusInternalServerError)
 			return
 		}
 		out = append(out, x)
 	}
 	if rows.Err() != nil {
-		http.Error(w, "failed to read fee templates", 500)
+		http.Error(w, "failed to read fee templates", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, out)
 }
+
 func (h *Apiconfig) SaveFeeTemplate(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	var req struct {
 		Name    string    `json:"name"`
 		ClassID uuid.UUID `json:"classId"`
 		Active  *bool     `json:"active"`
 	}
-	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.Name) == "" || req.ClassID == uuid.Nil {
-		http.Error(w, "name and classId are required", 400)
+	if decodeBody(w, r, &req) != nil || strings.TrimSpace(req.Name) == "" || req.ClassID == uuid.Nil {
+		http.Error(w, "name and classId are required", http.StatusBadRequest)
+		return
+	}
+	var classOK bool
+	if err := h.DBConn.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM classes WHERE id=$1 AND school_id=$2)`, req.ClassID, school).Scan(&classOK); err != nil || !classOK {
+		http.Error(w, "class not found in your school", http.StatusBadRequest)
 		return
 	}
 	active := true
@@ -70,188 +79,210 @@ func (h *Apiconfig) SaveFeeTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	tx, err := h.DBConn.BeginTx(r.Context(), nil)
 	if err != nil {
-		http.Error(w, "could not save template", 500)
+		http.Error(w, "could not save template", http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback()
 	if active {
-		if _, err = tx.ExecContext(r.Context(), `UPDATE fee_templates SET active=FALSE, updated_at=NOW() WHERE class_id=$1 AND active=TRUE`, req.ClassID); err != nil {
-			http.Error(w, "could not activate template", 500)
+		if _, err = tx.ExecContext(r.Context(), `UPDATE fee_templates SET active=FALSE, updated_at=NOW() WHERE class_id=$1 AND school_id=$2 AND active=TRUE`, req.ClassID, school); err != nil {
+			http.Error(w, "could not activate template", http.StatusInternalServerError)
 			return
 		}
 	}
 	var id uuid.UUID
 	if r.PathValue("id") == "" {
-		err = tx.QueryRowContext(r.Context(), `INSERT INTO fee_templates(class_id,name,active) VALUES($1,$2,$3) RETURNING id`, req.ClassID, strings.TrimSpace(req.Name), active).Scan(&id)
+		err = tx.QueryRowContext(r.Context(), `INSERT INTO fee_templates(school_id,class_id,name,active) VALUES($1,$2,$3,$4) RETURNING id`, school, req.ClassID, strings.TrimSpace(req.Name), active).Scan(&id)
 	} else {
 		id, err = uuid.Parse(r.PathValue("id"))
 		if err == nil {
-			var classID uuid.UUID
-			err = tx.QueryRowContext(r.Context(), `UPDATE fee_templates SET class_id=$2,name=$3,active=$4,updated_at=NOW() WHERE id=$1 RETURNING id`, id, req.ClassID, strings.TrimSpace(req.Name), active).Scan(&classID)
+			err = tx.QueryRowContext(r.Context(), `UPDATE fee_templates SET class_id=$3,name=$4,active=$5,updated_at=NOW() WHERE id=$1 AND school_id=$2 RETURNING id`, id, school, req.ClassID, strings.TrimSpace(req.Name), active).Scan(&id)
 		}
 	}
 	if err != nil {
-		http.Error(w, "failed to save template (class must exist and only one template may be active per class)", 400)
+		http.Error(w, "failed to save template; the class must exist and only one template may be active per class", http.StatusBadRequest)
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		http.Error(w, "failed to save template", 500)
+		http.Error(w, "failed to save template", http.StatusInternalServerError)
 		return
 	}
+	h.audit(r, school, "fee_template.save", "fee_template", id.String(), map[string]any{"classId": req.ClassID.String(), "active": active})
 	if active {
-		if err := h.issueClassInvoicesForActiveTerm(r.Context(), req.ClassID); err != nil {
+		if err := h.issueClassInvoicesForActiveTerm(r.Context(), school, req.ClassID); err != nil {
 			log.Printf("template saved but class invoices could not be synchronized: class=%s: %v", req.ClassID, err)
-			http.Error(w, "template saved but student invoices could not be updated", 500)
+			http.Error(w, "template saved but student invoices could not be updated", http.StatusInternalServerError)
 			return
 		}
 	}
 	h.getTemplateByID(w, r, id)
 }
+
 func (h *Apiconfig) getTemplateByID(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	var x feeTemplate
-	err := h.DBConn.QueryRowContext(r.Context(), `SELECT ft.id,ft.class_id,c.name,ft.name,ft.active FROM fee_templates ft JOIN classes c ON c.id=ft.class_id WHERE ft.id=$1`, id).Scan(&x.ID, &x.ClassID, &x.ClassName, &x.Name, &x.Active)
+	err := h.DBConn.QueryRowContext(r.Context(), `
+		SELECT ft.id,ft.class_id,c.name,ft.name,ft.active
+		FROM fee_templates ft JOIN classes c ON c.id=ft.class_id
+		WHERE ft.id=$1 AND ft.school_id=$2`, id, schoolID(r)).Scan(&x.ID, &x.ClassID, &x.ClassName, &x.Name, &x.Active)
 	if err != nil {
-		http.Error(w, "template not found", 404)
+		http.Error(w, "template not found", http.StatusNotFound)
 		return
 	}
 	writeJSON(w, x)
 }
+
 func (h *Apiconfig) GetFeeTemplateItems(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "invalid template id", 400)
+		http.Error(w, "invalid template id", http.StatusBadRequest)
 		return
 	}
-	rows, err := h.DBConn.QueryContext(r.Context(), `SELECT id,fee_template_id,code,description,amount::text FROM fee_template_items WHERE fee_template_id=$1 ORDER BY created_at,id`, id)
+	rows, err := h.DBConn.QueryContext(r.Context(), `
+		SELECT id,fee_template_id,code,description,amount::text
+		FROM fee_template_items WHERE fee_template_id=$1 AND school_id=$2
+		ORDER BY created_at,id`, id, schoolID(r))
 	if err != nil {
-		http.Error(w, "failed to load template items", 500)
+		http.Error(w, "failed to load template items", http.StatusInternalServerError)
 		return
 	}
 	defer rows.Close()
 	out := make([]feeTemplateItem, 0)
-
 	for rows.Next() {
 		var x feeTemplateItem
-		if err := rows.Scan(
-			&x.ID,
-			&x.FeeTemplateID,
-			&x.Code,
-			&x.Description,
-			&x.Amount,
-		); err != nil {
+		if err := rows.Scan(&x.ID, &x.FeeTemplateID, &x.Code, &x.Description, &x.Amount); err != nil {
 			http.Error(w, "failed to read template items", http.StatusInternalServerError)
 			return
 		}
 		out = append(out, x)
 	}
-
 	if err := rows.Err(); err != nil {
 		http.Error(w, "failed to read template items", http.StatusInternalServerError)
 		return
 	}
-
 	writeJSON(w, out)
-
 }
+
 func (h *Apiconfig) SaveFeeTemplateItem(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	var req struct {
 		Code        string `json:"code"`
 		Description string `json:"description"`
 		Amount      string `json:"amount"`
 	}
-	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Description) == "" {
-		http.Error(w, "code, description and amount are required", 400)
+	if decodeBody(w, r, &req) != nil || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Description) == "" {
+		http.Error(w, "code, description and amount are required", http.StatusBadRequest)
 		return
+	}
+	if !isValidPaymentAmount(req.Amount) && strings.TrimSpace(req.Amount) != "0" {
+		// Zero amount items are allowed by the schema (amount >= 0).
+		if f, err := parseNonNegative(req.Amount); err != nil || f < 0 {
+			http.Error(w, "amount must be a non-negative number", http.StatusBadRequest)
+			return
+		}
 	}
 	if r.PathValue("id") == "" {
 		templateID, err := uuid.Parse(r.PathValue("templateId"))
 		if err != nil {
-			http.Error(w, "invalid template id", 400)
+			http.Error(w, "invalid template id", http.StatusBadRequest)
 			return
 		}
 		var x feeTemplateItem
-		err = h.DBConn.QueryRowContext(r.Context(), `INSERT INTO fee_template_items(fee_template_id,code,description,amount) VALUES($1,$2,$3,$4) RETURNING id,fee_template_id,code,description,amount::text`, templateID, strings.TrimSpace(req.Code), strings.TrimSpace(req.Description), req.Amount).Scan(&x.ID, &x.FeeTemplateID, &x.Code, &x.Description, &x.Amount)
+		err = h.DBConn.QueryRowContext(r.Context(), `
+			INSERT INTO fee_template_items(fee_template_id,school_id,code,description,amount)
+			SELECT ft.id, ft.school_id, $3, $4, $5 FROM fee_templates ft WHERE ft.id=$1 AND ft.school_id=$2
+			RETURNING id,fee_template_id,code,description,amount::text`,
+			templateID, school, strings.TrimSpace(req.Code), strings.TrimSpace(req.Description), req.Amount).
+			Scan(&x.ID, &x.FeeTemplateID, &x.Code, &x.Description, &x.Amount)
 		if err != nil {
-			http.Error(w, "failed to add fee item; amount must be non-negative and code unique", 400)
+			http.Error(w, "failed to add fee item; the template must exist in your school and the code must be unique", http.StatusBadRequest)
 			return
 		}
-		if err := h.issueTemplateInvoicesForActiveTerm(r.Context(), templateID); err != nil {
+		if err := h.issueTemplateInvoicesForActiveTerm(r.Context(), school, templateID); err != nil {
 			log.Printf("fee item saved but student invoices could not be synchronized: template=%s: %v", templateID, err)
-			http.Error(w, "fee item saved but student invoices could not be updated", 500)
+			http.Error(w, "fee item saved but student invoices could not be updated", http.StatusInternalServerError)
 			return
 		}
-		w.WriteHeader(http.StatusCreated)
-		writeJSON(w, x)
+		writeJSONStatus(w, http.StatusCreated, x)
 		return
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "invalid item id", 400)
+		http.Error(w, "invalid item id", http.StatusBadRequest)
 		return
 	}
 	var x feeTemplateItem
-	err = h.DBConn.QueryRowContext(r.Context(), `UPDATE fee_template_items SET code=$2,description=$3,amount=$4 WHERE id=$1 RETURNING id,fee_template_id,code,description,amount::text`, id, strings.TrimSpace(req.Code), strings.TrimSpace(req.Description), req.Amount).Scan(&x.ID, &x.FeeTemplateID, &x.Code, &x.Description, &x.Amount)
+	err = h.DBConn.QueryRowContext(r.Context(), `
+		UPDATE fee_template_items SET code=$3,description=$4,amount=$5
+		WHERE id=$1 AND school_id=$2
+		RETURNING id,fee_template_id,code,description,amount::text`,
+		id, school, strings.TrimSpace(req.Code), strings.TrimSpace(req.Description), req.Amount).
+		Scan(&x.ID, &x.FeeTemplateID, &x.Code, &x.Description, &x.Amount)
 	if err != nil {
-		http.Error(w, "failed to update fee item", 400)
+		http.Error(w, "fee item not found or invalid", http.StatusNotFound)
 		return
 	}
-	if err := h.issueTemplateInvoicesForActiveTerm(r.Context(), x.FeeTemplateID); err != nil {
+	if err := h.issueTemplateInvoicesForActiveTerm(r.Context(), school, x.FeeTemplateID); err != nil {
 		log.Printf("fee item updated but student invoices could not be synchronized: template=%s: %v", x.FeeTemplateID, err)
-		http.Error(w, "fee item updated but student invoices could not be updated", 500)
+		http.Error(w, "fee item updated but student invoices could not be updated", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, x)
 }
+
 func (h *Apiconfig) DeleteFeeTemplateItem(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "invalid item id", 400)
+		http.Error(w, "invalid item id", http.StatusBadRequest)
 		return
 	}
-	result, err := h.DBConn.ExecContext(r.Context(), `DELETE FROM fee_template_items WHERE id=$1`, id)
+	result, err := h.DBConn.ExecContext(r.Context(), `DELETE FROM fee_template_items WHERE id=$1 AND school_id=$2`, id, schoolID(r))
 	if err != nil {
-		http.Error(w, "failed to delete fee item", 500)
+		http.Error(w, "failed to delete fee item", http.StatusInternalServerError)
 		return
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
-		http.Error(w, "fee item not found", 404)
+		http.Error(w, "fee item not found", http.StatusNotFound)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // issueInvoiceTx creates a class/term account once and snapshots the currently active template items.
-func issueInvoiceTx(ctx context.Context, tx *sql.Tx, studentID, classID, termID uuid.UUID) (bool, error) {
+func issueInvoiceTx(ctx context.Context, tx *sql.Tx, schoolID, studentID, classID, termID uuid.UUID) (bool, error) {
 	var templateID uuid.UUID
 	var amountDue string
 	err := tx.QueryRowContext(ctx, `
 		SELECT ft.id, COALESCE(SUM(item.amount), 0)::text
 		FROM fee_templates ft
 		LEFT JOIN fee_template_items item ON item.fee_template_id=ft.id
-		WHERE ft.class_id=$1 AND ft.active=TRUE
-		GROUP BY ft.id`, classID).Scan(&templateID, &amountDue)
+		WHERE ft.class_id=$1 AND ft.school_id=$2 AND ft.active=TRUE
+		GROUP BY ft.id`, classID, schoolID).Scan(&templateID, &amountDue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-
 	var structureID uuid.UUID
-	err = tx.QueryRowContext(ctx, `INSERT INTO fee_structures(class_id,term_id,name) SELECT c.id,$2,c.name||' '||t.name||' Fees' FROM classes c JOIN terms t ON t.id=$2 WHERE c.id=$1 ON CONFLICT(class_id,term_id) DO UPDATE SET name=fee_structures.name RETURNING id`, classID, termID).Scan(&structureID)
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO fee_structures(class_id,term_id,name,school_id)
+		SELECT c.id,$2,c.name||' '||t.name||' Fees',c.school_id
+		FROM classes c JOIN terms t ON t.id=$2 AND t.school_id=c.school_id
+		WHERE c.id=$1 AND c.school_id=$3
+		ON CONFLICT(class_id,term_id) DO UPDATE SET name=fee_structures.name
+		RETURNING id`, classID, termID, schoolID).Scan(&structureID)
 	if err != nil {
 		return false, err
 	}
 	var accountID uuid.UUID
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO student_fee_accounts AS existing(student_id,fee_structure_id,amount_due)
-		VALUES($1,$2,$3)
+		INSERT INTO student_fee_accounts AS existing(student_id,fee_structure_id,amount_due,school_id)
+		VALUES($1,$2,$3,$4)
 		ON CONFLICT(student_id,fee_structure_id) DO UPDATE SET amount_due=EXCLUDED.amount_due
 		WHERE existing.amount_due=0
 		  AND NOT EXISTS (SELECT 1 FROM student_fee_account_items line WHERE line.student_fee_account_id=existing.id AND line.code <> 'OPENING')
 		  AND NOT EXISTS (SELECT 1 FROM payments payment WHERE payment.student_fee_account_id=existing.id)
-		RETURNING id`, studentID, structureID, amountDue).Scan(&accountID)
+		RETURNING id`, studentID, structureID, amountDue, schoolID).Scan(&accountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -261,44 +292,47 @@ func issueInvoiceTx(ctx context.Context, tx *sql.Tx, studentID, classID, termID 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM student_fee_account_items WHERE student_fee_account_id=$1 AND code='OPENING' AND amount=0`, accountID); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO student_fee_account_items(student_fee_account_id,code,description,amount,source_template_item_id) SELECT $1,i.code,i.description,i.amount,i.id FROM fee_template_items i WHERE i.fee_template_id=$2`, accountID, templateID)
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO student_fee_account_items(student_fee_account_id,school_id,code,description,amount,source_template_item_id)
+		SELECT $1,i.school_id,i.code,i.description,i.amount,i.id
+		FROM fee_template_items i WHERE i.fee_template_id=$2 AND i.school_id=$3`, accountID, templateID, schoolID)
 	return err == nil, err
 }
 
-func (h *Apiconfig) issueTemplateInvoicesForActiveTerm(ctx context.Context, templateID uuid.UUID) error {
+func (h *Apiconfig) issueTemplateInvoicesForActiveTerm(ctx context.Context, schoolID, templateID uuid.UUID) error {
 	var classID uuid.UUID
 	var active bool
-	if err := h.DBConn.QueryRowContext(ctx, `SELECT class_id,active FROM fee_templates WHERE id=$1`, templateID).Scan(&classID, &active); err != nil {
+	if err := h.DBConn.QueryRowContext(ctx, `SELECT class_id,active FROM fee_templates WHERE id=$1 AND school_id=$2`, templateID, schoolID).Scan(&classID, &active); err != nil {
 		return err
 	}
 	if !active {
 		return nil
 	}
 	var termID uuid.UUID
-	err := h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE status='active' ORDER BY start_date DESC LIMIT 1`).Scan(&termID)
+	err := h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE status='active' AND school_id=$1 ORDER BY start_date DESC LIMIT 1`, schoolID).Scan(&termID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return h.issueClassInvoices(ctx, classID, termID)
+	return h.issueClassInvoices(ctx, schoolID, classID, termID)
 }
 
-func (h *Apiconfig) issueClassInvoicesForActiveTerm(ctx context.Context, classID uuid.UUID) error {
+func (h *Apiconfig) issueClassInvoicesForActiveTerm(ctx context.Context, schoolID, classID uuid.UUID) error {
 	var termID uuid.UUID
-	err := h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE status='active' ORDER BY start_date DESC LIMIT 1`).Scan(&termID)
+	err := h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE status='active' AND school_id=$1 ORDER BY start_date DESC LIMIT 1`, schoolID).Scan(&termID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return h.issueClassInvoices(ctx, classID, termID)
+	return h.issueClassInvoices(ctx, schoolID, classID, termID)
 }
 
-func (h *Apiconfig) issueClassInvoices(ctx context.Context, classID, termID uuid.UUID) error {
-	rows, err := h.DBConn.QueryContext(ctx, `SELECT id FROM students WHERE status='active' AND class_id=$1`, classID)
+func (h *Apiconfig) issueClassInvoices(ctx context.Context, schoolID, classID, termID uuid.UUID) error {
+	rows, err := h.DBConn.QueryContext(ctx, `SELECT id FROM students WHERE status='active' AND class_id=$1 AND school_id=$2`, classID, schoolID)
 	if err != nil {
 		return err
 	}
@@ -321,7 +355,7 @@ func (h *Apiconfig) issueClassInvoices(ctx context.Context, classID, termID uuid
 		if err != nil {
 			return err
 		}
-		if _, err := issueInvoiceTx(ctx, tx, studentID, classID, termID); err != nil {
+		if _, err := issueInvoiceTx(ctx, tx, schoolID, studentID, classID, termID); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("student %s: %w", studentID, err)
 		}
@@ -331,27 +365,31 @@ func (h *Apiconfig) issueClassInvoices(ctx context.Context, classID, termID uuid
 	}
 	return nil
 }
+
 func (h *Apiconfig) IssueActiveTermInvoices(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	var termID uuid.UUID
-	err := h.DBConn.QueryRowContext(r.Context(), `SELECT id FROM terms WHERE status='active' ORDER BY start_date DESC LIMIT 1`).Scan(&termID)
+	err := h.DBConn.QueryRowContext(r.Context(), `SELECT id FROM terms WHERE status='active' AND school_id=$1 ORDER BY start_date DESC LIMIT 1`, school).Scan(&termID)
 	if errors.Is(err, sql.ErrNoRows) {
-		http.Error(w, "there is no active academic term", 409)
+		http.Error(w, "there is no active academic term", http.StatusConflict)
 		return
 	}
 	if err != nil {
-		http.Error(w, "could not find active term", 500)
+		http.Error(w, "could not find active term", http.StatusInternalServerError)
 		return
 	}
-	created, err := h.issueTermInvoices(r.Context(), termID)
+	created, err := h.issueTermInvoices(r.Context(), school, termID)
 	if err != nil {
 		log.Printf("issue active term invoices: %v", err)
-		http.Error(w, fmt.Sprintf("failed to issue invoices: %v", err), 500)
+		http.Error(w, "failed to issue invoices", http.StatusInternalServerError)
 		return
 	}
+	h.audit(r, school, "fees.issue_invoices", "term", termID.String(), map[string]any{"created": created})
 	writeJSON(w, map[string]int{"created": created})
 }
-func (h *Apiconfig) issueTermInvoices(ctx context.Context, termID uuid.UUID) (int, error) {
-	rows, err := h.DBConn.QueryContext(ctx, `SELECT id,class_id FROM students WHERE status='active' AND class_id IS NOT NULL`)
+
+func (h *Apiconfig) issueTermInvoices(ctx context.Context, schoolID, termID uuid.UUID) (int, error) {
+	rows, err := h.DBConn.QueryContext(ctx, `SELECT id,class_id FROM students WHERE status='active' AND class_id IS NOT NULL AND school_id=$1`, schoolID)
 	if err != nil {
 		return 0, err
 	}
@@ -376,7 +414,7 @@ func (h *Apiconfig) issueTermInvoices(ctx context.Context, termID uuid.UUID) (in
 		if e != nil {
 			return created, fmt.Errorf("student %s: %w", s.id, e)
 		}
-		did, e := issueInvoiceTx(ctx, tx, s.id, s.classID, termID)
+		did, e := issueInvoiceTx(ctx, tx, schoolID, s.id, s.classID, termID)
 		if e == nil {
 			e = tx.Commit()
 		} else {
@@ -391,10 +429,17 @@ func (h *Apiconfig) issueTermInvoices(ctx context.Context, termID uuid.UUID) (in
 	}
 	return created, nil
 }
+
 func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	studentID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "invalid student id", 400)
+		http.Error(w, "invalid student id", http.StatusBadRequest)
+		return
+	}
+	var exists bool
+	if err := h.DBConn.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM students WHERE id=$1 AND school_id=$2)`, studentID, school).Scan(&exists); err != nil || !exists {
+		http.Error(w, "student not found", http.StatusNotFound)
 		return
 	}
 	type invoice struct {
@@ -418,11 +463,11 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 		JOIN terms t ON t.id=fs.term_id
 		JOIN classes c ON c.id=fs.class_id
 		LEFT JOIN payments p ON p.student_fee_account_id=sfa.id
-		WHERE sfa.student_id=$1
+		WHERE sfa.student_id=$1 AND sfa.school_id=$2
 		GROUP BY sfa.id, t.id, c.id
-		ORDER BY t.year DESC, t.start_date DESC`, studentID)
+		ORDER BY t.year DESC, t.start_date DESC`, studentID, school)
 	if err != nil {
-		http.Error(w, "failed to load student invoices", 500)
+		http.Error(w, "failed to load student invoices", http.StatusInternalServerError)
 		return
 	}
 	invoices := make([]invoice, 0)
@@ -441,10 +486,7 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read invoices", http.StatusInternalServerError)
 		return
 	}
-	if err := rows.Close(); err != nil {
-		http.Error(w, "failed to read invoices", http.StatusInternalServerError)
-		return
-	}
+	rows.Close()
 	if len(invoices) == 0 {
 		writeJSON(w, []map[string]any{})
 		return
@@ -453,8 +495,8 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 		SELECT item.student_fee_account_id, item.id, item.code, item.description, item.amount::text
 		FROM student_fee_account_items item
 		JOIN student_fee_accounts account ON account.id=item.student_fee_account_id
-		WHERE account.student_id=$1
-		ORDER BY item.created_at, item.id`, studentID)
+		WHERE account.student_id=$1 AND account.school_id=$2
+		ORDER BY item.created_at, item.id`, studentID, school)
 	if err != nil {
 		http.Error(w, "failed to load invoice lines", http.StatusInternalServerError)
 		return
@@ -482,10 +524,7 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read invoice lines", http.StatusInternalServerError)
 		return
 	}
-	if err := lineRows.Close(); err != nil {
-		http.Error(w, "failed to read invoice lines", http.StatusInternalServerError)
-		return
-	}
+	lineRows.Close()
 	out := make([]map[string]any, 0, len(invoices))
 	for _, current := range invoices {
 		out = append(out, map[string]any{
@@ -496,169 +535,155 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, out)
 }
-func (h *Apiconfig) issueNextTerm(ctx context.Context) error {
-	var termID uuid.UUID
-	err := h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE status='upcoming' ORDER BY year,start_date LIMIT 1`).Scan(&termID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = h.issueTermInvoices(ctx, termID)
-	return err
-}
+
 func (h *Apiconfig) RunTermBillingScheduler() {
 	ticker := time.NewTicker(30 * time.Minute)
 	defer ticker.Stop()
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		result, err := h.DBConn.ExecContext(ctx, `UPDATE terms SET status='closed' WHERE status='active' AND end_date<CURRENT_DATE`)
-		if err == nil {
-			var changed int64
-			changed, err = result.RowsAffected()
-			if err == nil && changed > 0 {
-				err = h.issueNextTerm(ctx)
-			}
-		}
-		if err == nil {
-			result, err = h.DBConn.ExecContext(ctx, `UPDATE terms SET status='active' WHERE id=(SELECT id FROM terms WHERE status='upcoming' AND start_date<=CURRENT_DATE ORDER BY year,start_date LIMIT 1) AND NOT EXISTS (SELECT 1 FROM terms WHERE status='active')`)
-			if err == nil {
-				var changed int64
-				changed, err = result.RowsAffected()
-				if err == nil && changed > 0 {
-					var activeID uuid.UUID
-					if err = h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE status='active' LIMIT 1`).Scan(&activeID); err == nil {
-						_, err = h.issueTermInvoices(ctx, activeID)
-					}
-				}
-			}
-		}
-		if err != nil {
-			log.Printf("term billing scheduler: %v", err)
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		h.runTermBillingForAllSchools(ctx)
 		cancel()
 		<-ticker.C
 	}
 }
-func (h *Apiconfig) IssueNextTermInvoices(ctx context.Context) error { return h.issueNextTerm(ctx) }
 
-func defaultStudentPassword() string {
-	value := os.Getenv("DEFAULT_STUDENT_PASSWORD")
-	if value == "" {
-		return "Welcome@2026"
+func (h *Apiconfig) runTermBillingForAllSchools(ctx context.Context) {
+	rows, err := h.DBConn.QueryContext(ctx, `SELECT id FROM schools WHERE status='active'`)
+	if err != nil {
+		log.Printf("term billing scheduler: %v", err)
+		return
 	}
-	return value
+	schools := make([]uuid.UUID, 0)
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err == nil {
+			schools = append(schools, id)
+		}
+	}
+	rows.Close()
+	for _, school := range schools {
+		_, _ = h.DBConn.ExecContext(ctx, `UPDATE terms SET status='closed' WHERE school_id=$1 AND status='active' AND end_date<CURRENT_DATE`, school)
+		_, _ = h.DBConn.ExecContext(ctx, `
+			UPDATE terms SET status='active'
+			WHERE id = (
+				SELECT id FROM terms WHERE school_id=$1 AND status='upcoming' AND start_date<=CURRENT_DATE
+				ORDER BY year, start_date LIMIT 1
+			)
+			AND NOT EXISTS (SELECT 1 FROM terms WHERE school_id=$1 AND status='active')`, school)
+		var activeID uuid.UUID
+		if err := h.DBConn.QueryRowContext(ctx, `SELECT id FROM terms WHERE school_id=$1 AND status='active' ORDER BY start_date DESC LIMIT 1`, school).Scan(&activeID); err == nil {
+			if _, err := h.issueTermInvoices(ctx, school, activeID); err != nil {
+				log.Printf("term billing scheduler school %s: %v", school, err)
+			}
+		}
+	}
 }
+
 func (h *Apiconfig) ResetStudentPassword(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
 	studentID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "invalid student id", 400)
+		http.Error(w, "invalid student id", http.StatusBadRequest)
 		return
 	}
 	password := defaultStudentPassword()
 	if !auth.IsStrongPassword(password) {
-		http.Error(w, "DEFAULT_STUDENT_PASSWORD must meet the password policy", 500)
+		http.Error(w, "DEFAULT_STUDENT_PASSWORD must meet the password policy", http.StatusInternalServerError)
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := hashPassword(password)
 	if err != nil {
-		http.Error(w, "could not reset password", 500)
+		http.Error(w, "could not reset password", http.StatusInternalServerError)
 		return
 	}
 	tx, err := h.DBConn.BeginTx(r.Context(), nil)
 	if err != nil {
-		http.Error(w, "could not reset password", 500)
+		http.Error(w, "could not reset password", http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(r.Context(), `UPDATE users u SET password_hash=$2 FROM students s WHERE s.id=$1 AND s.user_id=u.id`, studentID, string(hash))
+	result, err := tx.ExecContext(r.Context(), `
+		UPDATE users u SET password_hash=$3
+		FROM students s WHERE s.id=$1 AND s.school_id=$2 AND s.user_id=u.id`, studentID, school, hash)
 	if err != nil {
-		http.Error(w, "could not reset password", 500)
+		http.Error(w, "could not reset password", http.StatusInternalServerError)
 		return
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
-		http.Error(w, "student not found", 404)
+		http.Error(w, "student not found", http.StatusNotFound)
 		return
 	}
-	_, err = tx.ExecContext(r.Context(), `INSERT INTO user_password_state(user_id,must_change_password,updated_at) SELECT user_id,TRUE,NOW() FROM students WHERE id=$1 ON CONFLICT(user_id) DO UPDATE SET must_change_password=TRUE,updated_at=NOW()`, studentID)
+	_, err = tx.ExecContext(r.Context(), `
+		INSERT INTO user_password_state(user_id,must_change_password,updated_at)
+		SELECT user_id,TRUE,NOW() FROM students WHERE id=$1 AND school_id=$2
+		ON CONFLICT(user_id) DO UPDATE SET must_change_password=TRUE,updated_at=NOW()`, studentID, school)
 	if err != nil {
-		http.Error(w, "password reset but could not set change requirement", 500)
+		http.Error(w, "password reset but could not set change requirement", http.StatusInternalServerError)
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		http.Error(w, "could not reset password", 500)
+		http.Error(w, "could not reset password", http.StatusInternalServerError)
 		return
 	}
+	h.audit(r, school, "student.password_reset", "student", studentID.String(), nil)
 	writeJSON(w, map[string]string{"message": "Password reset; student must change it at next sign-in", "defaultPassword": password})
 }
+
 func (h *Apiconfig) ChangeMyPassword(w http.ResponseWriter, r *http.Request) {
-	userID, ok := r.Context().Value(auth.UserIDKey).(uuid.UUID)
-	if !ok {
-		http.Error(w, "unauthorized", 401)
+	uid := userID(r)
+	if uid == uuid.Nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
 	}
-	if json.NewDecoder(r.Body).Decode(&req) != nil {
-		http.Error(w, "invalid request", 400)
+	if decodeBody(w, r, &req) != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
 	if !auth.IsStrongPassword(req.NewPassword) {
-		http.Error(w, "password must be at least 8 characters and contain uppercase, lowercase, number, and special character", 400)
+		http.Error(w, "password must be at least 8 characters and contain uppercase, lowercase, number, and special character", http.StatusBadRequest)
 		return
 	}
 	var hash string
-	err := h.DBConn.QueryRowContext(r.Context(), `SELECT password_hash FROM users WHERE id=$1`, userID).Scan(&hash)
-	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.CurrentPassword)) != nil {
-		http.Error(w, "current password is incorrect", 401)
+	err := h.DBConn.QueryRowContext(r.Context(), `SELECT password_hash FROM users WHERE id=$1`, uid).Scan(&hash)
+	if err != nil || !auth.ValidatePassword([]byte(hash), []byte(req.CurrentPassword)) {
+		http.Error(w, "current password is incorrect", http.StatusUnauthorized)
 		return
 	}
-	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	newHash, err := hashPassword(req.NewPassword)
 	if err != nil {
-		http.Error(w, "could not update password", 500)
+		http.Error(w, "could not update password", http.StatusInternalServerError)
 		return
 	}
 	tx, err := h.DBConn.BeginTx(r.Context(), nil)
 	if err != nil {
-		http.Error(w, "could not update password", 500)
+		http.Error(w, "could not update password", http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(r.Context(), `UPDATE users SET password_hash=$2 WHERE id=$1`, userID, string(newHash)); err == nil {
-		_, err = tx.ExecContext(r.Context(), `INSERT INTO user_password_state(user_id,must_change_password,updated_at) VALUES($1,FALSE,NOW()) ON CONFLICT(user_id) DO UPDATE SET must_change_password=FALSE,updated_at=NOW()`, userID)
+	if _, err = tx.ExecContext(r.Context(), `UPDATE users SET password_hash=$2 WHERE id=$1`, uid, newHash); err == nil {
+		_, err = tx.ExecContext(r.Context(), `INSERT INTO user_password_state(user_id,must_change_password,updated_at) VALUES($1,FALSE,NOW()) ON CONFLICT(user_id) DO UPDATE SET must_change_password=FALSE,updated_at=NOW()`, uid)
 	}
 	if err != nil {
-		http.Error(w, "could not update password", 500)
+		http.Error(w, "could not update password", http.StatusInternalServerError)
 		return
 	}
 	if tx.Commit() != nil {
-		http.Error(w, "could not update password", 500)
+		http.Error(w, "could not update password", http.StatusInternalServerError)
 		return
 	}
-	role, _ := r.Context().Value(auth.UserRoleKey).(string)
-	token, err := auth.CreateJWT(userID, role, false)
+	role := auth.Role(r)
+	token, err := auth.CreateJWT(uid, role, false)
 	if err != nil {
-		http.Error(w, "password updated but session could not be refreshed", 500)
+		http.Error(w, "password updated but session could not be refreshed", http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session",
-		Value:    token,
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteNoneMode,
-		Path:     "/",
-		MaxAge:   3600,
-	})
+	auth.SetSessionCookie(w, token)
 	writeJSON(w, map[string]string{"message": "password updated"})
-}
-func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
 }
 
 // RunPaymentExpiryScheduler closes abandoned checkouts after one hour. The
@@ -682,3 +707,11 @@ func (h *Apiconfig) RunPaymentExpiryScheduler() {
 		closeExpired()
 	}
 }
+
+func parseNonNegative(value string) (float64, error) {
+	var f float64
+	_, err := fmt.Sscanf(strings.TrimSpace(value), "%f", &f)
+	return f, err
+}
+
+var _ = os.Getenv

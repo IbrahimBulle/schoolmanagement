@@ -17,15 +17,17 @@ INSERT INTO terms (
     name,
     year,
     start_date,
-    end_date
+    end_date,
+    school_id
 )
 VALUES (
     $1,
     $2,
     $3,
-    $4
+    $4,
+    $5
 )
-RETURNING id, name, year, start_date, end_date, status, created_at
+RETURNING id, name, year, start_date, end_date, status, created_at, school_id
 `
 
 type CreateTermParams struct {
@@ -33,6 +35,7 @@ type CreateTermParams struct {
 	Year      int32
 	StartDate time.Time
 	EndDate   time.Time
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) CreateTerm(ctx context.Context, arg CreateTermParams) (Term, error) {
@@ -41,6 +44,7 @@ func (q *Queries) CreateTerm(ctx context.Context, arg CreateTermParams) (Term, e
 		arg.Year,
 		arg.StartDate,
 		arg.EndDate,
+		arg.SchoolID,
 	)
 	var i Term
 	err := row.Scan(
@@ -51,29 +55,35 @@ func (q *Queries) CreateTerm(ctx context.Context, arg CreateTermParams) (Term, e
 		&i.EndDate,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const deleteTerm = `-- name: DeleteTerm :exec
 DELETE FROM terms
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 `
 
-func (q *Queries) DeleteTerm(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.ExecContext(ctx, deleteTerm, id)
+type DeleteTermParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) DeleteTerm(ctx context.Context, arg DeleteTermParams) error {
+	_, err := q.db.ExecContext(ctx, deleteTerm, arg.ID, arg.SchoolID)
 	return err
 }
 
 const getActiveTerm = `-- name: GetActiveTerm :one
-SELECT id, name, year, start_date, end_date, status, created_at
+SELECT id, name, year, start_date, end_date, status, created_at, school_id
 FROM terms
-WHERE status = 'active'
+WHERE status = 'active' AND school_id = $1
 LIMIT 1
 `
 
-func (q *Queries) GetActiveTerm(ctx context.Context) (Term, error) {
-	row := q.db.QueryRowContext(ctx, getActiveTerm)
+func (q *Queries) GetActiveTerm(ctx context.Context, schoolID uuid.UUID) (Term, error) {
+	row := q.db.QueryRowContext(ctx, getActiveTerm, schoolID)
 	var i Term
 	err := row.Scan(
 		&i.ID,
@@ -83,16 +93,17 @@ func (q *Queries) GetActiveTerm(ctx context.Context) (Term, error) {
 		&i.EndDate,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getAllTerms = `-- name: GetAllTerms :many
-select id, name, year, start_date, end_date, status, created_at FROM terms
+select id, name, year, start_date, end_date, status, created_at, school_id FROM terms where school_id = $1 order by year desc, start_date desc
 `
 
-func (q *Queries) GetAllTerms(ctx context.Context) ([]Term, error) {
-	rows, err := q.db.QueryContext(ctx, getAllTerms)
+func (q *Queries) GetAllTerms(ctx context.Context, schoolID uuid.UUID) ([]Term, error) {
+	rows, err := q.db.QueryContext(ctx, getAllTerms, schoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +119,7 @@ func (q *Queries) GetAllTerms(ctx context.Context) ([]Term, error) {
 			&i.EndDate,
 			&i.Status,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -123,14 +135,19 @@ func (q *Queries) GetAllTerms(ctx context.Context) ([]Term, error) {
 }
 
 const getTerm = `-- name: GetTerm :one
-SELECT id, name, year, start_date, end_date, status, created_at
+SELECT id, name, year, start_date, end_date, status, created_at, school_id
 FROM terms
-WHERE id = $1
+WHERE id = $1 AND school_id = $2
 LIMIT 1
 `
 
-func (q *Queries) GetTerm(ctx context.Context, id uuid.UUID) (Term, error) {
-	row := q.db.QueryRowContext(ctx, getTerm, id)
+type GetTermParams struct {
+	ID       uuid.UUID
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetTerm(ctx context.Context, arg GetTermParams) (Term, error) {
+	row := q.db.QueryRowContext(ctx, getTerm, arg.ID, arg.SchoolID)
 	var i Term
 	err := row.Scan(
 		&i.ID,
@@ -140,19 +157,25 @@ func (q *Queries) GetTerm(ctx context.Context, id uuid.UUID) (Term, error) {
 		&i.EndDate,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
 
 const getTermsByYear = `-- name: GetTermsByYear :many
-SELECT id, name, year, start_date, end_date, status, created_at
+SELECT id, name, year, start_date, end_date, status, created_at, school_id
 FROM terms
-WHERE year = $1
+WHERE year = $1 AND school_id = $2
 ORDER BY start_date
 `
 
-func (q *Queries) GetTermsByYear(ctx context.Context, year int32) ([]Term, error) {
-	rows, err := q.db.QueryContext(ctx, getTermsByYear, year)
+type GetTermsByYearParams struct {
+	Year     int32
+	SchoolID uuid.UUID
+}
+
+func (q *Queries) GetTermsByYear(ctx context.Context, arg GetTermsByYearParams) ([]Term, error) {
+	rows, err := q.db.QueryContext(ctx, getTermsByYear, arg.Year, arg.SchoolID)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +191,7 @@ func (q *Queries) GetTermsByYear(ctx context.Context, year int32) ([]Term, error
 			&i.EndDate,
 			&i.Status,
 			&i.CreatedAt,
+			&i.SchoolID,
 		); err != nil {
 			return nil, err
 		}
@@ -190,8 +214,8 @@ SET
     start_date = $4,
     end_date = $5,
     status = $6
-WHERE id = $1
-RETURNING id, name, year, start_date, end_date, status, created_at
+WHERE id = $1 AND school_id = $7
+RETURNING id, name, year, start_date, end_date, status, created_at, school_id
 `
 
 type UpdateTermParams struct {
@@ -201,6 +225,7 @@ type UpdateTermParams struct {
 	StartDate time.Time
 	EndDate   time.Time
 	Status    string
+	SchoolID  uuid.UUID
 }
 
 func (q *Queries) UpdateTerm(ctx context.Context, arg UpdateTermParams) (Term, error) {
@@ -211,6 +236,7 @@ func (q *Queries) UpdateTerm(ctx context.Context, arg UpdateTermParams) (Term, e
 		arg.StartDate,
 		arg.EndDate,
 		arg.Status,
+		arg.SchoolID,
 	)
 	var i Term
 	err := row.Scan(
@@ -221,6 +247,7 @@ func (q *Queries) UpdateTerm(ctx context.Context, arg UpdateTermParams) (Term, e
 		&i.EndDate,
 		&i.Status,
 		&i.CreatedAt,
+		&i.SchoolID,
 	)
 	return i, err
 }
