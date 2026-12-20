@@ -1,0 +1,461 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/IbrahimBulle/schoolmanagement/internal/auth"
+	"github.com/IbrahimBulle/schoolmanagement/internal/database"
+	"github.com/google/uuid"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"database/sql"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func (h *Apiconfig) CreateStudent(w http.ResponseWriter, r *http.Request) {
+	type request struct {
+		Name         string `json:"name"`
+		PhoneNumber  string `json:"phoneNumber"`
+		Password     string `json:"password"`
+		ClassID      string `json:"classId"`
+		ParentNumber string `json:"parentNumber"`
+	}
+
+	var req request
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	req.Name = strings.TrimSpace(req.Name)
+	req.PhoneNumber = strings.TrimSpace(req.PhoneNumber)
+	req.ParentNumber = strings.TrimSpace(req.ParentNumber)
+
+	if req.Name == "" || req.ClassID == "" || req.ParentNumber == "" {
+		http.Error(
+			w,
+			"name, classId and parentNumber are required",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	classID, err := uuid.Parse(req.ClassID)
+	if err != nil {
+		http.Error(w, "invalid class ID", http.StatusBadRequest)
+		return
+	}
+
+	password := defaultStudentPassword()
+	if !auth.IsStrongPassword(password) {
+		http.Error(w, "DEFAULT_STUDENT_PASSWORD must meet the password policy", http.StatusInternalServerError)
+		return
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword(
+		[]byte(password),
+		bcrypt.DefaultCost,
+	)
+	if err != nil {
+		log.Printf("hash student password: %v", err)
+		http.Error(w, "failed to prepare student account", http.StatusInternalServerError)
+		return
+	}
+
+	// Student phone number is optional.
+	phoneNumber := sql.NullString{}
+	if req.PhoneNumber != "" {
+		phoneNumber = sql.NullString{
+			String: req.PhoneNumber,
+			Valid:  true,
+		}
+	}
+
+	// Begin a transaction for both records and unit assignments.
+	tx, err := h.DBConn.BeginTx(r.Context(), nil)
+	if err != nil {
+		log.Printf("begin student registration: %v", err)
+		http.Error(w, "failed to start registration", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+
+	hasFees, err := classHasFeeTemplate(r.Context(), tx, classID)
+	if err != nil {
+		log.Printf("check class fee template: class=%s: %v", classID, err)
+		http.Error(w, "could not verify the class fee template", http.StatusInternalServerError)
+		return
+	}
+	if !hasFees {
+		http.Error(w, "cannot enroll a student: this class needs an active fee template with at least one fee item", http.StatusConflict)
+		return
+	}
+
+	qtx := h.DB.WithTx(tx)
+
+	// Create the login account. The role is controlled by the backend.
+	user, err := qtx.CreateUser(r.Context(), database.CreateUserParams{
+		Name:         req.Name,
+		PhoneNumber:  phoneNumber,
+		PasswordHash: string(passwordHash),
+		Role:         "student",
+	})
+	if err != nil {
+		log.Printf("create student user: %v", err)
+		http.Error(
+			w,
+			"failed to create student account; check whether the phone number is already registered",
+			http.StatusConflict,
+		)
+		return
+	}
+
+	// Create the student's school record linked to the new user.
+	student, err := qtx.CreateStudent(r.Context(), database.CreateStudentParams{
+		UserID: user.ID,
+		ClassID: uuid.NullUUID{
+			UUID:  classID,
+			Valid: true,
+		},
+		ParentPhoneNumber: req.ParentNumber,
+		Status:            "active",
+	})
+	if err != nil {
+		log.Printf("create student record: %v", err)
+		http.Error(w, "failed to create student record", http.StatusInternalServerError)
+		return
+	}
+
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO user_password_state(user_id,must_change_password) VALUES($1,TRUE) ON CONFLICT(user_id) DO UPDATE SET must_change_password=TRUE,updated_at=NOW()`, user.ID); err != nil {
+		log.Printf("set initial password change requirement: %v", err)
+		http.Error(w, "failed to prepare student account", http.StatusInternalServerError)
+		return
+	}
+
+	// Assign the units belonging to the selected class.
+	if err := qtx.AssignAllClassUnitsToStudent(
+		r.Context(),
+		student.ID,
+	); err != nil {
+		log.Printf("assign student class units: %v", err)
+		http.Error(w, "failed to assign class units", http.StatusInternalServerError)
+		return
+	}
+
+	var activeTermID uuid.UUID
+	termErr := tx.QueryRowContext(r.Context(), `SELECT id FROM terms WHERE status='active' ORDER BY start_date DESC LIMIT 1`).Scan(&activeTermID)
+	if termErr != nil && termErr != sql.ErrNoRows {
+		log.Printf("find active term for student invoice: %v", termErr)
+		http.Error(w, "failed to prepare student invoice", http.StatusInternalServerError)
+		return
+	}
+	if termErr == nil {
+		if _, err := issueInvoiceTx(r.Context(), tx, student.ID, classID, activeTermID); err != nil {
+			log.Printf("create student active-term invoice: %v", err)
+			http.Error(w, "failed to create active-term invoice", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		log.Printf("commit student registration: %v", err)
+		http.Error(w, "failed to complete registration", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+
+	if err := json.NewEncoder(w).Encode(struct {
+		database.Student
+		DefaultPassword string `json:"defaultPassword"`
+	}{Student: student, DefaultPassword: password}); err != nil {
+		log.Printf("encode student response: %v", err)
+	}
+}
+
+func (h *Apiconfig) SearchStudentsByClass(w http.ResponseWriter, r *http.Request) {
+	classID, err := uuid.Parse(r.PathValue("classId"))
+	if err != nil {
+		http.Error(w, "Invalid class ID", http.StatusBadRequest)
+		return
+	}
+
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+
+	students, err := h.DB.SearchStudentsByClass(
+		r.Context(),
+		database.SearchStudentsByClassParams{
+			ClassID: uuid.NullUUID{
+				UUID:  classID,
+				Valid: true,
+			},
+			Search: search,
+		},
+	)
+	if err != nil {
+		http.Error(w, "Failed to search students", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(students)
+}
+
+func (h *Apiconfig) GetAllStudents(w http.ResponseWriter, r *http.Request) {
+	type StudentResponse struct {
+		ID                uuid.UUID  `json:"id"`
+		StudentName       string     `json:"studentName"`
+		ClassID           *uuid.UUID `json:"classId"`
+		ClassName         string     `json:"className"`
+		AdmissionNumber   string     `json:"admissionNumber"`
+		ParentPhoneNumber string     `json:"parentPhoneNumber"`
+		Status            string     `json:"status"`
+	}
+
+	students, err := h.DB.GetAllStudents(r.Context())
+	if err != nil {
+		log.Printf("GetAllStudents failed: %v", err)
+		http.Error(w, "Failed to get students", http.StatusInternalServerError)
+		return
+	}
+
+	response := make([]StudentResponse, 0, len(students))
+
+	for _, student := range students {
+		className := ""
+		var classID *uuid.UUID
+
+		if student.ClassName.Valid {
+			className = student.ClassName.String
+		}
+
+		if student.ClassID.Valid {
+			id := student.ClassID.UUID
+			classID = &id
+		}
+
+		response = append(response, StudentResponse{
+			ID:                student.ID,
+			StudentName:       student.StudentName,
+			ClassID:           classID,
+			ClassName:         className,
+			AdmissionNumber:   student.AdmissionNumber,
+			ParentPhoneNumber: student.ParentPhoneNumber,
+			Status:            student.Status,
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Printf("Encoding students response failed: %v", err)
+	}
+}
+
+func (h *Apiconfig) GetStudentsPage(w http.ResponseWriter, r *http.Request) {
+	page, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+	pageSize, err := strconv.Atoi(r.URL.Query().Get("pageSize"))
+	if err != nil || pageSize < 1 {
+		pageSize = 25
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	pattern := "%" + search + "%"
+	var total int
+	if err := h.DBConn.QueryRowContext(r.Context(), `
+		SELECT COUNT(*)
+		FROM students s
+		JOIN users u ON u.id = s.user_id
+		LEFT JOIN classes c ON c.id = s.class_id
+		WHERE $1 = '' OR u.name ILIKE $2 OR s.admission_number ILIKE $2 OR c.name ILIKE $2`,
+		search, pattern,
+	).Scan(&total); err != nil {
+		http.Error(w, "could not count students", http.StatusInternalServerError)
+		return
+	}
+	totalPages := (total + pageSize - 1) / pageSize
+	if totalPages == 0 {
+		page = 1
+	} else if page > totalPages {
+		page = totalPages
+	}
+
+	type studentRow struct {
+		ID                uuid.UUID  `json:"id"`
+		StudentName       string     `json:"studentName"`
+		ClassID           *uuid.UUID `json:"classId"`
+		ClassName         string     `json:"className"`
+		AdmissionNumber   string     `json:"admissionNumber"`
+		ParentPhoneNumber string     `json:"parentPhoneNumber"`
+		Status            string     `json:"status"`
+	}
+	offset := (page - 1) * pageSize
+	rows, err := h.DBConn.QueryContext(r.Context(), `
+		SELECT s.id, u.name, s.class_id, COALESCE(c.name, ''),
+		       s.admission_number, s.parent_phone_number, s.status
+		FROM students s
+		JOIN users u ON u.id = s.user_id
+		LEFT JOIN classes c ON c.id = s.class_id
+		WHERE $1 = '' OR u.name ILIKE $2 OR s.admission_number ILIKE $2 OR c.name ILIKE $2
+		ORDER BY s.created_at DESC, s.id
+		LIMIT $3 OFFSET $4`,
+		search, pattern, pageSize, offset,
+	)
+	if err != nil {
+		http.Error(w, "could not load students", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	items := make([]studentRow, 0, pageSize)
+	for rows.Next() {
+		var item studentRow
+		var classID uuid.NullUUID
+		if err := rows.Scan(&item.ID, &item.StudentName, &classID, &item.ClassName, &item.AdmissionNumber, &item.ParentPhoneNumber, &item.Status); err != nil {
+			http.Error(w, "could not read student records", http.StatusInternalServerError)
+			return
+		}
+		if classID.Valid {
+			item.ClassID = &classID.UUID
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "could not read student records", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Items      []studentRow `json:"items"`
+		Total      int          `json:"total"`
+		Page       int          `json:"page"`
+		PageSize   int          `json:"pageSize"`
+		TotalPages int          `json:"totalPages"`
+	}{items, total, page, pageSize, totalPages})
+}
+func (h *Apiconfig) GetStudent(w http.ResponseWriter, r *http.Request) {
+	idstr := r.PathValue("id")
+	id, err := uuid.Parse(idstr)
+	if err != nil {
+		http.Error(w, "invalid student ID", http.StatusBadRequest)
+		return
+	}
+	student, err := h.DB.GetStudent(r.Context(), id)
+	if err != nil {
+		http.Error(w, "failed to get the students", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(student)
+}
+
+func (h *Apiconfig) UpdateStudent(w http.ResponseWriter, r *http.Request) {
+	type Request struct {
+		ClassId string `json:"classId"`
+		Status  string `json:"status"`
+	}
+	req := Request{}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	cid, err := uuid.Parse(req.ClassId)
+	if err != nil {
+		http.Error(w, "invalid class ID", http.StatusBadRequest)
+		return
+	}
+	classid := uuid.NullUUID{
+		Valid: true,
+		UUID:  cid,
+	}
+	idstr := r.PathValue("id")
+	id, err := uuid.Parse(idstr)
+	if err != nil {
+		http.Error(w, "invalid student ID", http.StatusBadRequest)
+		return
+	}
+	tx, err := h.DBConn.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "could not update student", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+
+	var oldClassID uuid.NullUUID
+	if err := tx.QueryRowContext(r.Context(), `SELECT class_id FROM students WHERE id=$1`, id).Scan(&oldClassID); err != nil {
+		http.Error(w, "student not found", http.StatusNotFound)
+		return
+	}
+	if !oldClassID.Valid || oldClassID.UUID != cid {
+		hasFees, err := classHasFeeTemplate(r.Context(), tx, cid)
+		if err != nil {
+			log.Printf("check class fee template: class=%s: %v", cid, err)
+			http.Error(w, "could not verify the class fee template", http.StatusInternalServerError)
+			return
+		}
+		if !hasFees {
+			http.Error(w, "cannot assign a student: this class needs an active fee template with at least one fee item", http.StatusConflict)
+			return
+		}
+	}
+
+	qtx := h.DB.WithTx(tx)
+	class, err := qtx.UpdateStudent(r.Context(), database.UpdateStudentParams{
+		ID:      id,
+		ClassID: classid,
+		Status:  req.Status,
+	})
+	if err != nil {
+		http.Error(w, "failed to update classes", http.StatusInternalServerError)
+		return
+	}
+	classChanged := !oldClassID.Valid || oldClassID.UUID != cid
+	if classChanged && req.Status == "active" {
+		var termID uuid.UUID
+		termErr := tx.QueryRowContext(r.Context(), `SELECT id FROM terms WHERE status='active' ORDER BY start_date DESC LIMIT 1`).Scan(&termID)
+		if termErr != nil && termErr != sql.ErrNoRows {
+			http.Error(w, "student class updated but invoice term could not be found", http.StatusInternalServerError)
+			return
+		}
+		if termErr == nil {
+			if _, err := issueInvoiceTx(r.Context(), tx, id, cid, termID); err != nil {
+				log.Printf("issue invoice after student class change: student=%s class=%s: %v", id, cid, err)
+				http.Error(w, "student class updated but invoice could not be issued", http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to save student class", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(class)
+}
+
+func classHasFeeTemplate(ctx context.Context, tx *sql.Tx, classID uuid.UUID) (bool, error) {
+	var hasFees bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM fee_templates template
+			WHERE template.class_id=$1
+			  AND template.active=TRUE
+			  AND EXISTS (
+				SELECT 1 FROM fee_template_items item
+				WHERE item.fee_template_id=template.id
+			  )
+		)`, classID).Scan(&hasFees)
+	return hasFees, err
+}
