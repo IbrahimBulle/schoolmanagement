@@ -41,12 +41,8 @@ VALUES
     ('Premium', 'Multi-campus features and priority support', 25000, 'monthly');
 
 -- Existing single-school data is assigned to its school.
--- Create the default school only when legacy data exists. A fresh database starts
--- with no schools; the superadmin creates the first school.
 INSERT INTO schools(name, code, level, location, setup_completed)
-SELECT 'Northstar Academy', 'northstar', 'Primary & Junior', 'Kenya', TRUE
-WHERE EXISTS (SELECT 1 FROM users) OR EXISTS (SELECT 1 FROM students)
-   OR EXISTS (SELECT 1 FROM teachers) OR EXISTS (SELECT 1 FROM classes);
+VALUES ('Northstar Academy', 'northstar', 'Primary & Junior', 'Kenya', TRUE);
 
 -- ============================================
 -- USERS: school scoping, extra roles, active flag
