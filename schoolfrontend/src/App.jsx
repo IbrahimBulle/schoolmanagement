@@ -410,7 +410,7 @@ function App() {
           {role === "student" && page === "My results" && <StudentResults school={school} />}
           {role === "student" && page === "My fees" && <StudentPortalFees onNotify={notify} />}
           {role === "student" && page === "My profile" && <StudentProfile onNotify={notify} />}
-          {role === "superadmin" && <SuperAdminWorkspace page={page} onNotify={notify} />}
+          {role === "superadmin" && <SuperAdminWorkspace page={page} onNotify={notify} onNavigate={setPage} />}
           <footer className="footer">
             <span>&copy; {new Date().getFullYear()} {school.name}</span>
             <nav aria-label="Footer links">

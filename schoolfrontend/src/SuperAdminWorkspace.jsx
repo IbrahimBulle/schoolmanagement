@@ -56,7 +56,7 @@ function useLoader(path) {
   return { data, loading, error, reload: () => setRevision((value) => value + 1) };
 }
 
-export default function SuperAdminWorkspace({ page, onNotify }) {
+export default function SuperAdminWorkspace({ page, onNotify, onNavigate }) {
   switch (page) {
     case "Schools": return <SchoolsPage onNotify={onNotify} />;
     case "Administrators": return <AdminsPage onNotify={onNotify} />;
@@ -66,11 +66,11 @@ export default function SuperAdminWorkspace({ page, onNotify }) {
     case "Revenue": return <RevenuePage />;
     case "Activity": return <ActivityPage />;
     case "Backups": return <BackupsPage onNotify={onNotify} />;
-    default: return <OverviewPage onNotify={onNotify} />;
+    default: return <OverviewPage onNotify={onNotify} onNavigate={onNavigate} />;
   }
 }
 
-function OverviewPage({ onNotify }) {
+function OverviewPage({ onNotify, onNavigate }) {
   const { data, loading, error, reload } = useLoader("/superadmin/overview");
   if (loading) return <div className="admin-loading">Loading platform overview...</div>;
   if (error) return <div className="admin-notice error">{error}<button onClick={reload}>Retry</button></div>;
@@ -96,7 +96,12 @@ function OverviewPage({ onNotify }) {
       </div>
       <div className="panel">
         <div className="panel-title"><div><h3>Platform billing is separate from school fees</h3><p>School fee payments stay inside each school. Platform invoices and payments here track subscriptions only.</p></div></div>
-        <button className="button primary" onClick={() => onNotify("Use the side navigation to manage schools, plans, invoices and backups.")}>Manage platform</button>
+        <div className="row-actions">
+          <button className="button primary" onClick={() => onNavigate?.("Schools")}>Manage schools</button>
+          <button className="button secondary" onClick={() => onNavigate?.("Plans")}>Plans</button>
+          <button className="button secondary" onClick={() => onNavigate?.("Invoices")}>Invoices</button>
+          <button className="button secondary" onClick={() => onNavigate?.("Payments")}>Payments</button>
+        </div>
       </div>
     </>
   );
