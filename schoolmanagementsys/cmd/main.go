@@ -128,8 +128,8 @@ func main() {
 	mux.Handle("POST /guardians", admin(apicfg.CreateGuardian))
 	mux.Handle("PUT /guardians/{id}/students", admin(apicfg.UpdateGuardianStudents))
 
-	mux.Handle("GET /admin/backup", admin(apicfg.DownloadBackup))
-	mux.Handle("POST /admin/backup/restore", admin(apicfg.RestoreBackup))
+	mux.Handle("GET /billing/platform-invoices", admin(apicfg.AdminListPlatformInvoices))
+	mux.Handle("POST /billing/platform-invoices/{id}/pay", admin(apicfg.AdminPayPlatformInvoice))
 
 	mux.Handle("POST /classes", admin(apicfg.CreateClasses))
 	mux.Handle("GET /classes", admin(apicfg.GetAllClasses))
@@ -279,6 +279,8 @@ func main() {
 	mux.Handle("POST /superadmin/payments", superadmin(apicfg.SuperadminRecordPlatformPayment))
 	mux.Handle("GET /superadmin/revenue", superadmin(apicfg.SuperadminRevenue))
 	mux.Handle("GET /superadmin/activity", superadmin(apicfg.SuperadminActivity))
+	mux.Handle("GET /superadmin/mpesa-settings", superadmin(apicfg.SuperadminGetMPesaSettings))
+	mux.Handle("PUT /superadmin/mpesa-settings", superadmin(apicfg.SuperadminSaveMPesaSettings))
 	mux.Handle("GET /superadmin/backups", superadmin(apicfg.SuperadminListBackups))
 	mux.Handle("POST /superadmin/backups", superadmin(apicfg.SuperadminCreateBackup))
 	mux.Handle("GET /superadmin/backups/{id}/download", superadmin(apicfg.SuperadminDownloadBackup))

@@ -63,6 +63,7 @@ export default function SuperAdminWorkspace({ page, onNotify, onNavigate }) {
     case "Plans": return <PlansPage onNotify={onNotify} />;
     case "Invoices": return <InvoicesPage onNotify={onNotify} />;
     case "Payments": return <PaymentsPage onNotify={onNotify} />;
+    case "M-Pesa": return <MpesaPage onNotify={onNotify} />;
     case "Revenue": return <RevenuePage />;
     case "Activity": return <ActivityPage />;
     case "Backups": return <BackupsPage onNotify={onNotify} />;
@@ -115,6 +116,7 @@ function SchoolsPage({ onNotify }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [lastCredentials, setLastCredentials] = useState(null);
+  const [backingUp, setBackingUp] = useState("");
   const list = Array.isArray(schools.data) ? schools.data : [];
   const planList = Array.isArray(plans.data) ? plans.data : [];
 
@@ -161,6 +163,19 @@ function SchoolsPage({ onNotify }) {
     if (result) setLastCredentials({ school: target.name, code: target.code, ...result });
   }
 
+  async function quickBackup(school) {
+    setBackingUp(school.id);
+    try {
+      const record = await apiPost("/superadmin/backups", { scope: "school", schoolId: school.id });
+      if (record?.id) await apiDownload(`/superadmin/backups/${record.id}/download`, record.filename);
+      onNotify(`Backup downloaded for ${school.name}`);
+    } catch (err) {
+      onNotify(errText(err), "error");
+    } finally {
+      setBackingUp("");
+    }
+  }
+
   async function toggleStatus(school) {
     const status = school.status === "active" ? "suspended" : "active";
     if (!window.confirm(`${status === "suspended" ? "Suspend" : "Reactivate"} ${school.name}?`)) return;
@@ -203,6 +218,7 @@ function SchoolsPage({ onNotify }) {
                     <td className="row-actions">
                       <button className="button secondary small" onClick={() => { setError(""); setTarget(school); setDialog("edit"); }}>Edit</button>
                       <button className="button secondary small" onClick={() => { setError(""); setTarget(school); setDialog("admin"); }}>Add admin</button>
+                      <button className="button secondary small" disabled={backingUp === school.id} onClick={() => quickBackup(school)}><FiDownload /> {backingUp === school.id ? "Backing up..." : "Backup"}</button>
                       <button className="button secondary small" onClick={() => toggleStatus(school)}>{school.status === "active" ? "Suspend" : "Activate"}</button>
                     </td>
                   </tr>
@@ -608,7 +624,7 @@ function PaymentsPage({ onNotify }) {
                     <td>{money(payment.amount)}</td>
                     <td>{payment.method}</td>
                     <td>{payment.reference || "—"}</td>
-                    <td><span className="status active"><i />{payment.status}</span></td>
+                    <td><span className={`status ${payment.status === "completed" ? "active" : "pending"}`}><i />{payment.status}</span></td>
                     <td>{dateOnly(payment.paidAt)}</td>
                     <td>{payment.notes || "—"}</td>
                   </tr>
@@ -734,6 +750,94 @@ function ActivityPage() {
           </table>
         </div>
       </div>
+    </>
+  );
+}
+
+function MpesaPage({ onNotify }) {
+  const settings = useLoader("/superadmin/mpesa-settings");
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!form && settings.data) {
+      const data = settings.data;
+      setForm({
+        base: String(data.baseUrl || "").includes("api.safaricom.co.ke") ? "production" : "sandbox",
+        shortcode: data.shortcode || "",
+        passkey: data.passkey || "",
+        consumerKey: data.consumerKey || "",
+        consumerSecret: data.consumerSecret || "",
+        callbackUrl: data.callbackUrl || "",
+        callbackToken: data.callbackToken || "",
+        transactionType: data.transactionType || "CustomerPayBillOnline",
+      });
+    }
+  }, [settings.data, form]);
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await apiPut("/superadmin/mpesa-settings", {
+        ...form,
+        baseUrl: form.base === "production" ? "https://api.safaricom.co.ke" : "https://sandbox.safaricom.co.ke",
+      });
+      setForm({
+        base: String(saved.baseUrl || "").includes("api.safaricom.co.ke") ? "production" : "sandbox",
+        shortcode: saved.shortcode || "",
+        passkey: saved.passkey || "",
+        consumerKey: saved.consumerKey || "",
+        consumerSecret: saved.consumerSecret || "",
+        callbackUrl: saved.callbackUrl || "",
+        callbackToken: saved.callbackToken || "",
+        transactionType: saved.transactionType || "CustomerPayBillOnline",
+      });
+      onNotify("M-Pesa settings saved");
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (settings.loading) return <div className="admin-loading">Loading M-Pesa settings...</div>;
+  if (settings.error) return <div className="admin-notice error">{settings.error}</div>;
+  if (!form) return null;
+
+  return (
+    <>
+      <Heading eyebrow="PLATFORM PAYMENTS" title="M-Pesa settings" subtitle="Your Safaricom Daraja keys. Schools use them to pay platform subscription invoices with M-Pesa." />
+      <form className="panel stack-form" style={{ padding: 24 }} onSubmit={save}>
+        <div className="form-grid">
+          <label className="admin-field">Environment
+            <select value={form.base} onChange={(event) => setForm({ ...form, base: event.target.value })}>
+              <option value="sandbox">Sandbox (testing)</option>
+              <option value="production">Production (live)</option>
+            </select>
+          </label>
+          <label className="admin-field">Business shortcode<input value={form.shortcode} onChange={(event) => setForm({ ...form, shortcode: event.target.value })} placeholder="e.g. 174379" /></label>
+          <label className="admin-field">Consumer key<input value={form.consumerKey} onChange={(event) => setForm({ ...form, consumerKey: event.target.value })} autoComplete="off" /></label>
+          <label className="admin-field">Consumer secret<input value={form.consumerSecret} onChange={(event) => setForm({ ...form, consumerSecret: event.target.value })} autoComplete="off" /></label>
+          <label className="admin-field">Passkey<input value={form.passkey} onChange={(event) => setForm({ ...form, passkey: event.target.value })} autoComplete="off" /></label>
+          <label className="admin-field">Transaction type
+            <select value={form.transactionType} onChange={(event) => setForm({ ...form, transactionType: event.target.value })}>
+              <option value="CustomerPayBillOnline">Paybill (CustomerPayBillOnline)</option>
+              <option value="CustomerBuyGoodsOnline">Till / Buy goods (CustomerBuyGoodsOnline)</option>
+            </select>
+          </label>
+          <label className="admin-field">Callback URL<input value={form.callbackUrl} onChange={(event) => setForm({ ...form, callbackUrl: event.target.value })} placeholder="https://your-backend.example.com/payments/mpesa/callback" /></label>
+          <label className="admin-field">Callback token<input value={form.callbackToken} onChange={(event) => setForm({ ...form, callbackToken: event.target.value })} /></label>
+        </div>
+        <p className="admin-help">The callback URL must be a public HTTPS address to this backend. The callback token is added to the callback URL as a query parameter and protects the callback from fake requests.</p>
+        {error && <div className="login-error">{error}</div>}
+        <div className="row-actions">
+          <button className="button primary" disabled={busy}>{busy ? "Saving..." : "Save M-Pesa settings"}</button>
+          <span className="status pending"><i />{settings.data?.configured ? "Platform M-Pesa is set up" : "Not set up yet"}</span>
+        </div>
+      </form>
     </>
   );
 }

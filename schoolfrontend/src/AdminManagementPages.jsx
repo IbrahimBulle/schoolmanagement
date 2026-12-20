@@ -317,17 +317,58 @@ export function SchoolSettingsPage({ school, onNotify, onSchoolChange }) {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [mpesa, setMpesa] = useState({ base: "sandbox", shortcode: "", passkey: "", consumerKey: "", consumerSecret: "", transactionType: "CustomerPayBillOnline" });
+  const [mpesaBusy, setMpesaBusy] = useState(false);
+  const [mpesaError, setMpesaError] = useState("");
 
   useEffect(() => {
     let alive = true;
     apiGet("/school")
-      .then((data) => alive && setProfile(data))
+      .then((data) => {
+        if (!alive) return;
+        setProfile(data);
+        setMpesa({
+          base: String(data?.mpesaBaseUrl || "").includes("api.safaricom.co.ke") ? "production" : "sandbox",
+          shortcode: data?.mpesaShortcode || "",
+          passkey: data?.mpesaPasskey || "",
+          consumerKey: data?.mpesaConsumerKey || "",
+          consumerSecret: data?.mpesaConsumerSecret || "",
+          transactionType: data?.mpesaTransactionType || "CustomerPayBillOnline",
+        });
+      })
       .catch((err) => alive && setError(err.message || "Could not load school settings."))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
   }, []);
+
+  async function saveMpesa(event) {
+    event.preventDefault();
+    setMpesaBusy(true);
+    setMpesaError("");
+    try {
+      const saved = await apiPut("/school", {
+        name: profile.name,
+        level: profile.level || "",
+        location: profile.location || "",
+        contact: profile.contact || "",
+        logo: profile.logo || "",
+        mpesaBaseUrl: mpesa.base === "production" ? "https://api.safaricom.co.ke" : "https://sandbox.safaricom.co.ke",
+        mpesaShortcode: mpesa.shortcode,
+        mpesaPasskey: mpesa.passkey,
+        mpesaConsumerKey: mpesa.consumerKey,
+        mpesaConsumerSecret: mpesa.consumerSecret,
+        mpesaTransactionType: mpesa.transactionType || "CustomerPayBillOnline",
+      });
+      setProfile(saved);
+      onNotify("M-Pesa settings saved");
+    } catch (err) {
+      setMpesaError(err.message || "Could not save M-Pesa settings.");
+    } finally {
+      setMpesaBusy(false);
+    }
+  }
 
   if (loading) return <div className="admin-loading">Loading school settings...</div>;
   if (error) return <div className="admin-notice error">{error}</div>;
@@ -356,6 +397,131 @@ export function SchoolSettingsPage({ school, onNotify, onSchoolChange }) {
           if (onSchoolChange) await onSchoolChange();
         }}
       />
+      <section className="panel" style={{ padding: 24, marginTop: 20 }}>
+        <div className="panel-title" style={{ padding: 0 }}>
+          <div>
+            <h3>M-Pesa for school fees</h3>
+            <p>Add your Safaricom Daraja keys. Students and parents use them to pay school fees with an M-Pesa prompt (STK push).</p>
+          </div>
+        </div>
+        <form className="stack-form" onSubmit={saveMpesa} style={{ marginTop: 14 }}>
+          <div className="form-grid">
+            <label className="admin-field">Environment
+              <select value={mpesa.base} onChange={(event) => setMpesa({ ...mpesa, base: event.target.value })}>
+                <option value="sandbox">Sandbox (testing)</option>
+                <option value="production">Production (live)</option>
+              </select>
+            </label>
+            <label className="admin-field">Business shortcode<input value={mpesa.shortcode} onChange={(event) => setMpesa({ ...mpesa, shortcode: event.target.value })} placeholder="e.g. 174379" /></label>
+            <label className="admin-field">Consumer key<input value={mpesa.consumerKey} onChange={(event) => setMpesa({ ...mpesa, consumerKey: event.target.value })} autoComplete="off" /></label>
+            <label className="admin-field">Consumer secret<input value={mpesa.consumerSecret} onChange={(event) => setMpesa({ ...mpesa, consumerSecret: event.target.value })} autoComplete="off" /></label>
+            <label className="admin-field">Passkey<input value={mpesa.passkey} onChange={(event) => setMpesa({ ...mpesa, passkey: event.target.value })} autoComplete="off" /></label>
+            <label className="admin-field">Transaction type
+              <select value={mpesa.transactionType} onChange={(event) => setMpesa({ ...mpesa, transactionType: event.target.value })}>
+                <option value="CustomerPayBillOnline">Paybill (CustomerPayBillOnline)</option>
+                <option value="CustomerBuyGoodsOnline">Till / Buy goods (CustomerBuyGoodsOnline)</option>
+              </select>
+            </label>
+          </div>
+          {mpesaError && <div className="login-error">{mpesaError}</div>}
+          <div className="row-actions">
+            <button className="button primary" disabled={mpesaBusy}>{mpesaBusy ? "Saving..." : "Save M-Pesa settings"}</button>
+            <span className="status pending"><i />{profile?.mpesaConfigured ? "M-Pesa is set up" : "Not set up yet"}</span>
+          </div>
+        </form>
+      </section>
+    </>
+  );
+}
+
+export function PlatformBillingPage({ onNotify }) {
+  const [invoices, setInvoices] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [paying, setPaying] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [payError, setPayError] = useState("");
+  const [message, setMessage] = useState("");
+
+  function load() {
+    setLoading(true);
+    apiGet("/billing/platform-invoices")
+      .then((data) => { setInvoices(Array.isArray(data) ? data : []); setError(""); })
+      .catch((err) => setError(err.message || "Could not load invoices."))
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => { load(); }, []);
+
+  async function pay(event) {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(event.currentTarget).entries());
+    setBusy(true);
+    setPayError("");
+    try {
+      const result = await apiPost(`/billing/platform-invoices/${paying.id}/pay`, body);
+      setMessage(result?.message || "M-Pesa prompt sent. Complete it on your phone.");
+      setPaying(null);
+      onNotify("M-Pesa prompt sent. Check your phone.");
+      load();
+    } catch (err) {
+      setPayError(err.message || "Could not start the M-Pesa payment.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Heading eyebrow="PLATFORM BILLING" title="Platform billing" subtitle="Subscription invoices from the platform. Pay them with M-Pesa." />
+      {error && <div className="admin-notice error">{error}</div>}
+      {message && <div className="admin-notice">{message}<button onClick={() => setMessage("")}>Dismiss</button></div>}
+      {loading ? <div className="admin-loading">Loading platform invoices...</div> : (
+        <div className="table-panel">
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th>Description</th><th>Plan</th><th>Amount</th><th>Paid</th><th>Balance</th><th>Due</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                {invoices.map((invoice) => (
+                  <tr key={invoice.id}>
+                    <td><strong>{invoice.description}</strong><small>{String(invoice.createdAt || "").slice(0, 10)}</small></td>
+                    <td>{invoice.planName || "—"}</td>
+                    <td>KES {Number(invoice.amount || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
+                    <td>KES {Number(invoice.amountPaid || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
+                    <td>KES {Number(invoice.balance || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
+                    <td>{invoice.dueDate || "—"}</td>
+                    <td><span className={`status ${invoice.status === "paid" ? "active" : "pending"}`}><i />{invoice.status}</span></td>
+                    <td className="row-actions">
+                      {invoice.status === "pending" && Number(invoice.balance) > 0 && (
+                        <button className="button primary small" onClick={() => { setPayError(""); setPaying(invoice); }}>Pay with M-Pesa</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {!invoices.length && <tr><td colSpan={8}>No platform invoices yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {paying && (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPaying(null); }}>
+          <div className="modal super-modal">
+            <button type="button" className="modal-close" onClick={() => setPaying(null)}>×</button>
+            <h2>Pay {paying.description} with M-Pesa</h2>
+            <p>Balance: KES {Number(paying.balance || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}. Enter the phone number that will get the M-Pesa prompt.</p>
+            <form className="stack-form" onSubmit={pay}>
+              <label className="admin-field">Phone number *<input name="phoneNumber" required placeholder="07XXXXXXXX" defaultValue="" /></label>
+              <label className="admin-field">Amount (KES) *<input name="amount" required inputMode="decimal" defaultValue={Math.floor(Number(paying.balance || 0))} /></label>
+              {payError && <div className="login-error">{payError}</div>}
+              <div className="modal-actions">
+                <button type="button" className="button secondary" onClick={() => setPaying(null)}>Cancel</button>
+                <button className="button primary" disabled={busy}>{busy ? "Sending prompt..." : "Send M-Pesa prompt"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 }

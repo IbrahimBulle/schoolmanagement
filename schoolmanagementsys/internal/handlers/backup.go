@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -448,47 +447,8 @@ func restorePlatformBackup(ctx context.Context, path string) error {
 	return nil
 }
 
-// DownloadBackup lets a school administrator download a backup of their own school.
-func (api *Apiconfig) DownloadBackup(w http.ResponseWriter, r *http.Request) {
-	school := schoolID(r)
-	id, filename, err := api.createSchoolBackup(r.Context(), school, userID(r))
-	if err != nil {
-		http.Error(w, "could not create backup: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = id
-	api.audit(r, school, "backup.download", "school", school.String(), map[string]any{"filename": filename})
-	serveBackupFile(w, filepath.Join(backupDir(), filepath.Base(filename)), filename)
-}
-
-// RestoreBackup lets a school administrator restore their own school backup.
-func (api *Apiconfig) RestoreBackup(w http.ResponseWriter, r *http.Request) {
-	school := schoolID(r)
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 60<<20))
-	if err != nil {
-		http.Error(w, "backup file is too large or unreadable", http.StatusBadRequest)
-		return
-	}
-	var data schoolBackup
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&data); err != nil {
-		http.Error(w, "invalid backup JSON", http.StatusBadRequest)
-		return
-	}
-	rawID, _ := data.School["id"].(string)
-	if parsed, parseErr := uuid.Parse(rawID); parseErr != nil || parsed != school {
-		http.Error(w, "this backup belongs to a different school", http.StatusForbidden)
-		return
-	}
-	if err := api.restoreSchoolBackup(r.Context(), data, userID(r)); err != nil {
-		http.Error(w, "could not restore backup: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	api.audit(r, school, "backup.restore", "school", school.String(), nil)
-	writeJSON(w, map[string]string{"message": "Backup restored successfully"})
-}
-
+// Backups are managed by the platform superadmin only. School admins do not
+// have backup routes.
 func serveBackupFile(w http.ResponseWriter, path, filename string) {
 	file, err := os.Open(path)
 	if err != nil {

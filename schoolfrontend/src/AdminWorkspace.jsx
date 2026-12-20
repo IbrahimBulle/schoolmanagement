@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "./api";
 import { FiBookOpen, FiCheck, FiClock, FiDownload, FiPlus, FiTrash2, FiUploadCloud, FiUsers } from "react-icons/fi";
 import FeeManagement from "./FeeManagement";
-import { GuardiansPage, SchoolSettingsPage, UsersPage } from "./AdminManagementPages";
+import { GuardiansPage, PlatformBillingPage, SchoolSettingsPage, UsersPage } from "./AdminManagementPages";
 import { printBrandedReport } from "./brandedReport";
 
 const read = (row, ...keys) => {
@@ -547,10 +547,10 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
     content = <GuardiansPage onNotify={onNotify} />;
   if (page === "Users")
     content = <UsersPage onNotify={onNotify} />;
+  if (page === "Platform billing")
+    content = <PlatformBillingPage onNotify={onNotify} />;
   if (page === "School settings")
     content = <SchoolSettingsPage school={school} onNotify={onNotify} onSchoolChange={onSchoolChange} />;
-  if (page === "Data backup")
-    content = <DataBackupPage onNotify={onNotify} />;
 
   return (
     <>
@@ -589,42 +589,6 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
           }}
         />
       )}
-    </>
-  );
-}
-
-function DataBackupPage({ onNotify }) {
-  const [file, setFile] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function restore() {
-    if (!file) return;
-    if (!window.confirm("Restoring this backup replaces all current school records. Continue?")) return;
-    setBusy(true); setError("");
-    try {
-      const backup = JSON.parse(await file.text());
-      await apiPost("/admin/backup/restore", backup);
-      setFile(null);
-      onNotify("School data restored successfully");
-    } catch (err) {
-      setError(err.message || "Could not restore this backup.");
-    } finally { setBusy(false); }
-  }
-  return (
-    <>
-      <Heading eyebrow="ADMIN TOOLS" title="Data backup" subtitle="Download a copy of school records or restore records from a backup file." />
-      {error && <Notice error>{error}</Notice>}
-      <section className="panel" style={{ maxWidth: 760, padding: 24 }}>
-        <h2>Download a backup</h2>
-        <p>Creates a JSON file containing students, staff, classes, marks, fee records, payments, and related school data.</p>
-        <ActionButton icon={FiDownload} onClick={async () => { setBusy(true); setError(""); try { await apiDownload("/admin/backup", "school-backup.json"); onNotify("Backup downloaded"); } catch (err) { setError(err.message || "Could not download backup."); } finally { setBusy(false); } }}>{busy ? "Working…" : "Download backup"}</ActionButton>
-      </section>
-      <section className="panel" style={{ maxWidth: 760, padding: 24, marginTop: 18 }}>
-        <h2>Restore from a backup</h2>
-        <p>Choose a backup JSON file. Restoring replaces all current records in this school database.</p>
-        <label className="admin-field">Backup file<input id="backup-file" name="backupFile" type="file" accept="application/json,.json" onChange={(event) => setFile(event.target.files?.[0] || null)} /></label>
-        <ActionButton secondary icon={FiUploadCloud} onClick={restore}>{busy ? "Restoring…" : "Restore backup"}</ActionButton>
-      </section>
     </>
   );
 }

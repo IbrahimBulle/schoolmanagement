@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -257,6 +258,11 @@ func (h *Apiconfig) SuperadminCreateSchool(w http.ResponseWriter, r *http.Reques
 		}
 		expires = req.SubscriptionExpiresAt
 	}
+	// New trials last one week by default.
+	started := time.Now().Format("2006-01-02")
+	if expires == nil && subStatus == "trial" {
+		expires = time.Now().AddDate(0, 0, 7).Format("2006-01-02")
+	}
 	adminPassword := req.AdminPassword
 	adminCreated := false
 	if strings.TrimSpace(req.AdminName) != "" || strings.TrimSpace(req.AdminPhone) != "" {
@@ -281,10 +287,10 @@ func (h *Apiconfig) SuperadminCreateSchool(w http.ResponseWriter, r *http.Reques
 	defer tx.Rollback()
 	var schoolID uuid.UUID
 	err = tx.QueryRowContext(r.Context(), `
-		INSERT INTO schools(name, code, level, location, contact, plan_id, subscription_status, subscription_expires_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		INSERT INTO schools(name, code, level, location, contact, plan_id, subscription_status, subscription_started_at, subscription_expires_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
 		req.Name, req.Code, strings.TrimSpace(req.Level), strings.TrimSpace(req.Location), strings.TrimSpace(req.Contact),
-		planID, subStatus, expires).Scan(&schoolID)
+		planID, subStatus, started, expires).Scan(&schoolID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			http.Error(w, "a school with this code already exists", http.StatusConflict)
@@ -1170,6 +1176,92 @@ func (h *Apiconfig) SuperadminActivity(w http.ResponseWriter, r *http.Request) {
 		list = append(list, a)
 	}
 	writeJSON(w, list)
+}
+
+// ---------- Platform M-Pesa settings ----------
+
+func (h *Apiconfig) SuperadminGetMPesaSettings(w http.ResponseWriter, r *http.Request) {
+	var baseURL, shortcode, passkey, consumerKey, consumerSecret, callbackURL, callbackToken, transactionType string
+	err := h.DBConn.QueryRowContext(r.Context(), `
+		SELECT mpesa_base_url, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret,
+		       mpesa_callback_url, mpesa_callback_token, mpesa_transaction_type
+		FROM platform_settings WHERE id=TRUE`).Scan(&baseURL, &shortcode, &passkey, &consumerKey, &consumerSecret, &callbackURL, &callbackToken, &transactionType)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "could not load M-Pesa settings", http.StatusInternalServerError)
+		return
+	}
+	if baseURL == "" {
+		baseURL = envValue("MPESA_BASE_URL", "https://sandbox.safaricom.co.ke")
+	}
+	if callbackURL == "" {
+		callbackURL = os.Getenv("MPESA_CALLBACK_URL")
+	}
+	writeJSON(w, map[string]any{
+		"baseUrl": baseURL, "shortcode": shortcode, "passkey": passkey,
+		"consumerKey": consumerKey, "consumerSecret": consumerSecret,
+		"callbackUrl": callbackURL, "callbackToken": callbackToken,
+		"transactionType": transactionType,
+		"configured":     shortcode != "" && passkey != "" && consumerKey != "" && consumerSecret != "" && callbackURL != "",
+	})
+}
+
+func (h *Apiconfig) SuperadminSaveMPesaSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BaseURL         string `json:"baseUrl"`
+		Shortcode       string `json:"shortcode"`
+		Passkey         string `json:"passkey"`
+		ConsumerKey     string `json:"consumerKey"`
+		ConsumerSecret  string `json:"consumerSecret"`
+		CallbackURL     string `json:"callbackUrl"`
+		CallbackToken   string `json:"callbackToken"`
+		TransactionType string `json:"transactionType"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://sandbox.safaricom.co.ke"
+	}
+	if !strings.HasPrefix(baseURL, "https://") && !strings.HasPrefix(baseURL, "http://") {
+		http.Error(w, "M-Pesa base URL must start with https://", http.StatusBadRequest)
+		return
+	}
+	callbackURL := strings.TrimSpace(req.CallbackURL)
+	if callbackURL != "" {
+		parsed, err := url.Parse(callbackURL)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			http.Error(w, "callback URL must be a public HTTPS URL to the backend, for example https://example.com/payments/mpesa/callback", http.StatusBadRequest)
+			return
+		}
+	}
+	token := strings.TrimSpace(req.CallbackToken)
+	if token == "" {
+		token = strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
+	txType := strings.TrimSpace(req.TransactionType)
+	if txType == "" {
+		txType = "CustomerPayBillOnline"
+	}
+	_, err := h.DBConn.ExecContext(r.Context(), `
+		INSERT INTO platform_settings(id, mpesa_base_url, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key,
+		       mpesa_consumer_secret, mpesa_callback_url, mpesa_callback_token, mpesa_transaction_type, updated_at)
+		VALUES(TRUE,$1,$2,$3,$4,$5,$6,$7,$8,NOW())
+		ON CONFLICT (id) DO UPDATE SET
+		       mpesa_base_url=EXCLUDED.mpesa_base_url, mpesa_shortcode=EXCLUDED.mpesa_shortcode,
+		       mpesa_passkey=EXCLUDED.mpesa_passkey, mpesa_consumer_key=EXCLUDED.mpesa_consumer_key,
+		       mpesa_consumer_secret=EXCLUDED.mpesa_consumer_secret, mpesa_callback_url=EXCLUDED.mpesa_callback_url,
+		       mpesa_callback_token=EXCLUDED.mpesa_callback_token, mpesa_transaction_type=EXCLUDED.mpesa_transaction_type,
+		       updated_at=NOW()`,
+		baseURL, strings.TrimSpace(req.Shortcode), strings.TrimSpace(req.Passkey), strings.TrimSpace(req.ConsumerKey),
+		strings.TrimSpace(req.ConsumerSecret), callbackURL, token, txType)
+	if err != nil {
+		http.Error(w, "could not save M-Pesa settings", http.StatusInternalServerError)
+		return
+	}
+	h.audit(r, uuid.Nil, "platform.mpesa.update", "platform_settings", "mpesa", map[string]any{"shortcode": strings.TrimSpace(req.Shortcode)})
+	h.SuperadminGetMPesaSettings(w, r)
 }
 
 // ---------- Backups ----------

@@ -66,35 +66,118 @@ type stkCallback struct {
 	} `json:"Body"`
 }
 
-func loadMPesaConfig() (mpesaConfig, error) {
-	cfg := mpesaConfig{
-		baseURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("MPESA_BASE_URL")), "/"),
-		shortcode:       strings.TrimSpace(os.Getenv("MPESA_SHORTCODE")),
-		passkey:         strings.TrimSpace(os.Getenv("MPESA_PASSKEY")),
-		consumerKey:     strings.TrimSpace(os.Getenv("MPESA_CONSUMER_KEY")),
-		consumerSecret:  strings.TrimSpace(os.Getenv("MPESA_CONSUMER_SECRET")),
-		callbackURL:     strings.TrimSpace(os.Getenv("MPESA_CALLBACK_URL")),
-		callbackToken:   strings.TrimSpace(os.Getenv("MPESA_CALLBACK_TOKEN")),
-		transactionType: strings.TrimSpace(os.Getenv("MPESA_TRANSACTION_TYPE")),
+func envValue(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
 	}
+	return fallback
+}
+
+// mpesaCallbackSettings returns the callback base URL and token that Daraja
+// calls back. Both come from the platform settings row, with .env fallback.
+func (h *Apiconfig) mpesaCallbackSettings(ctx context.Context) (string, string) {
+	var callbackURL, token string
+	_ = h.DBConn.QueryRowContext(ctx, `SELECT mpesa_callback_url, mpesa_callback_token FROM platform_settings WHERE id=TRUE`).Scan(&callbackURL, &token)
+	if strings.TrimSpace(callbackURL) == "" {
+		callbackURL = strings.TrimSpace(os.Getenv("MPESA_CALLBACK_URL"))
+	}
+	if strings.TrimSpace(token) == "" {
+		token = strings.TrimSpace(os.Getenv("MPESA_CALLBACK_TOKEN"))
+	}
+	return callbackURL, token
+}
+
+func finalizeMpesaConfig(cfg mpesaConfig) (mpesaConfig, error) {
+	cfg.baseURL = strings.TrimRight(strings.TrimSpace(cfg.baseURL), "/")
 	if cfg.baseURL == "" {
 		cfg.baseURL = "https://sandbox.safaricom.co.ke"
 	}
-	if cfg.transactionType == "" {
+	if strings.TrimSpace(cfg.transactionType) == "" {
 		cfg.transactionType = "CustomerPayBillOnline"
 	}
-	if cfg.shortcode == "" || cfg.passkey == "" || cfg.consumerKey == "" || cfg.consumerSecret == "" || cfg.callbackURL == "" || cfg.callbackToken == "" {
-		return cfg, errors.New("configure MPESA_SHORTCODE, MPESA_PASSKEY, MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_CALLBACK_URL and MPESA_CALLBACK_TOKEN")
+	if cfg.shortcode == "" || cfg.passkey == "" || cfg.consumerKey == "" || cfg.consumerSecret == "" {
+		return cfg, errors.New("M-Pesa is not set up. Add the shortcode, passkey, consumer key and consumer secret.")
 	}
-	callback, err := url.Parse(cfg.callbackURL)
+	if cfg.callbackToken == "" {
+		return cfg, errors.New("M-Pesa callback token is missing. The platform administrator must set it.")
+	}
+	callback, err := url.Parse(strings.TrimSpace(cfg.callbackURL))
 	if err != nil || callback.Scheme != "https" || callback.Host == "" {
-		return cfg, errors.New("MPESA_CALLBACK_URL must be a public HTTPS URL reachable by Safaricom")
+		return cfg, errors.New("M-Pesa callback URL must be a public HTTPS URL. The platform administrator must set it.")
 	}
 	query := callback.Query()
 	query.Set("token", cfg.callbackToken)
 	callback.RawQuery = query.Encode()
 	cfg.callbackURL = callback.String()
 	return cfg, nil
+}
+
+// loadPlatformMPesaConfig returns the superadmin's platform M-Pesa keys.
+func (h *Apiconfig) loadPlatformMPesaConfig(ctx context.Context) (mpesaConfig, error) {
+	var baseURL, shortcode, passkey, consumerKey, consumerSecret, transactionType string
+	err := h.DBConn.QueryRowContext(ctx, `
+		SELECT mpesa_base_url, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret, mpesa_transaction_type
+		FROM platform_settings WHERE id=TRUE`).Scan(&baseURL, &shortcode, &passkey, &consumerKey, &consumerSecret, &transactionType)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return mpesaConfig{}, err
+	}
+	callbackURL, token := h.mpesaCallbackSettings(ctx)
+	cfg := mpesaConfig{
+		baseURL:         envValue(baseURL, envValue("MPESA_BASE_URL", "https://sandbox.safaricom.co.ke")),
+		shortcode:       envValue(shortcode, strings.TrimSpace(os.Getenv("MPESA_SHORTCODE"))),
+		passkey:         envValue(passkey, strings.TrimSpace(os.Getenv("MPESA_PASSKEY"))),
+		consumerKey:     envValue(consumerKey, strings.TrimSpace(os.Getenv("MPESA_CONSUMER_KEY"))),
+		consumerSecret:  envValue(consumerSecret, strings.TrimSpace(os.Getenv("MPESA_CONSUMER_SECRET"))),
+		callbackURL:     callbackURL,
+		callbackToken:   token,
+		transactionType: envValue(transactionType, envValue("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline")),
+	}
+	if cfg.baseURL == "" {
+		cfg.baseURL = "https://sandbox.safaricom.co.ke"
+	}
+	return finalizeMpesaConfig(cfg)
+}
+
+// loadSchoolMPesaConfig returns the M-Pesa keys saved by a school admin.
+// If the school has not saved keys yet, it falls back to .env values.
+func (h *Apiconfig) loadSchoolMPesaConfig(ctx context.Context, schoolID uuid.UUID) (mpesaConfig, error) {
+	var baseURL, shortcode, passkey, consumerKey, consumerSecret, transactionType string
+	err := h.DBConn.QueryRowContext(ctx, `
+		SELECT mpesa_base_url, mpesa_shortcode, mpesa_passkey, mpesa_consumer_key, mpesa_consumer_secret, mpesa_transaction_type
+		FROM schools WHERE id=$1`, schoolID).Scan(&baseURL, &shortcode, &passkey, &consumerKey, &consumerSecret, &transactionType)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return mpesaConfig{}, err
+	}
+	callbackURL, token := h.mpesaCallbackSettings(ctx)
+	cfg := mpesaConfig{
+		baseURL:         baseURL,
+		shortcode:       shortcode,
+		passkey:         passkey,
+		consumerKey:     consumerKey,
+		consumerSecret:  consumerSecret,
+		callbackURL:     callbackURL,
+		callbackToken:   token,
+		transactionType: transactionType,
+	}
+	if cfg.baseURL == "" {
+		cfg.baseURL = envValue("MPESA_BASE_URL", "https://sandbox.safaricom.co.ke")
+	}
+	if cfg.shortcode == "" {
+		cfg.shortcode = strings.TrimSpace(os.Getenv("MPESA_SHORTCODE"))
+	}
+	if cfg.passkey == "" {
+		cfg.passkey = strings.TrimSpace(os.Getenv("MPESA_PASSKEY"))
+	}
+	if cfg.consumerKey == "" {
+		cfg.consumerKey = strings.TrimSpace(os.Getenv("MPESA_CONSUMER_KEY"))
+	}
+	if cfg.consumerSecret == "" {
+		cfg.consumerSecret = strings.TrimSpace(os.Getenv("MPESA_CONSUMER_SECRET"))
+	}
+	if cfg.transactionType == "" {
+		cfg.transactionType = envValue("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline")
+	}
+	return finalizeMpesaConfig(cfg)
 }
 
 func normalizeKenyanPhone(phone string) (string, error) {
@@ -153,10 +236,9 @@ func (h *Apiconfig) mpesaAccessToken(ctx context.Context, cfg mpesaConfig) (stri
 	return result.AccessToken, nil
 }
 
-func (h *Apiconfig) sendSTKPush(ctx context.Context, cfg mpesaConfig, token, phone string, amount int64, invoiceID uuid.UUID) (stkPushResponse, error) {
+func (h *Apiconfig) sendSTKPush(ctx context.Context, cfg mpesaConfig, token, phone string, amount int64, referencePrefix, description string) (stkPushResponse, error) {
 	timestamp := time.Now().In(time.FixedZone("EAT", 3*60*60)).Format("20060102150405")
 	password := base64.StdEncoding.EncodeToString([]byte(cfg.shortcode + cfg.passkey + timestamp))
-	reference := "SCH" + strings.ToUpper(strings.ReplaceAll(invoiceID.String(), "-", ""))[:8]
 	payload := stkPushRequest{
 		BusinessShortCode: cfg.shortcode,
 		Password:          password,
@@ -167,8 +249,8 @@ func (h *Apiconfig) sendSTKPush(ctx context.Context, cfg mpesaConfig, token, pho
 		PartyB:            cfg.shortcode,
 		PhoneNumber:       phone,
 		CallBackURL:       cfg.callbackURL,
-		AccountReference:  reference,
-		TransactionDesc:   "School fees payment",
+		AccountReference:  referencePrefix + strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))[:8],
+		TransactionDesc:   description,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -204,7 +286,7 @@ func (h *Apiconfig) sendSTKPush(ctx context.Context, cfg mpesaConfig, token, pho
 }
 
 func (h *Apiconfig) startMPesaPayment(ctx context.Context, schoolID, accountID uuid.UUID, amountText, phoneText string) (map[string]any, int, error) {
-	cfg, err := loadMPesaConfig()
+	cfg, err := h.loadSchoolMPesaConfig(ctx, schoolID)
 	if err != nil {
 		return nil, http.StatusServiceUnavailable, err
 	}
@@ -261,7 +343,7 @@ func (h *Apiconfig) startMPesaPayment(ctx context.Context, schoolID, accountID u
 	if err != nil {
 		return failPayment(err)
 	}
-	result, err := h.sendSTKPush(ctx, cfg, token, phone, amount, accountID)
+	result, err := h.sendSTKPush(ctx, cfg, token, phone, amount, "SCH", "School fees payment")
 	if err != nil {
 		return failPayment(err)
 	}
@@ -285,15 +367,104 @@ func (h *Apiconfig) startMPesaPayment(ctx context.Context, schoolID, accountID u
 	}, http.StatusAccepted, nil
 }
 
-func (h *Apiconfig) MPesaCallback(w http.ResponseWriter, r *http.Request) {
-	cfg, err := loadMPesaConfig()
+// startPlatformMPesaPayment sends an STK prompt to a school admin paying a
+// platform subscription invoice. It uses the superadmin's M-Pesa keys.
+func (h *Apiconfig) startPlatformMPesaPayment(ctx context.Context, schoolID, invoiceID uuid.UUID, amountText, phoneText string) (map[string]any, int, error) {
+	cfg, err := h.loadPlatformMPesaConfig(ctx)
 	if err != nil {
-		log.Printf("M-Pesa callback configuration: %v", err)
-		http.Error(w, "callback unavailable", http.StatusServiceUnavailable)
-		return
+		return nil, http.StatusServiceUnavailable, err
 	}
+	phone, err := normalizeKenyanPhone(phoneText)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	var invoiceAmountText, invoiceStatus, paidText string
+	err = h.DBConn.QueryRowContext(ctx, `
+		SELECT i.amount::text, i.status,
+		       COALESCE((SELECT SUM(pp.amount) FROM platform_payments pp WHERE pp.invoice_id=i.id AND pp.status='completed'),0)::text
+		FROM platform_invoices i WHERE i.id=$1 AND i.school_id=$2`, invoiceID, schoolID).
+		Scan(&invoiceAmountText, &invoiceStatus, &paidText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, http.StatusNotFound, errors.New("platform invoice not found")
+	}
+	if err != nil {
+		return nil, http.StatusInternalServerError, errors.New("could not check invoice balance")
+	}
+	if invoiceStatus != "pending" {
+		return nil, http.StatusBadRequest, errors.New("this invoice is not pending payment")
+	}
+	invoiceAmount, _ := strconv.ParseFloat(invoiceAmountText, 64)
+	paid, _ := strconv.ParseFloat(paidText, 64)
+	balance := invoiceAmount - paid
+	if balance < 1 {
+		return nil, http.StatusBadRequest, errors.New("this invoice has no outstanding balance")
+	}
+	if strings.TrimSpace(amountText) == "" {
+		amountText = strconv.FormatFloat(balance, 'f', -1, 64)
+	}
+	amount, err := parseWholeShillings(amountText)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	if float64(amount) > balance {
+		return nil, http.StatusBadRequest, fmt.Errorf("payment exceeds the outstanding balance of KES %.2f", balance)
+	}
+	var duplicatePending bool
+	if err := h.DBConn.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM platform_payments
+			WHERE invoice_id=$1 AND school_id=$2 AND status='pending' AND method='mpesa'
+			  AND amount=$3 AND created_at > NOW() - INTERVAL '2 minutes'
+		)`, invoiceID, schoolID, strconv.FormatInt(amount, 10)).Scan(&duplicatePending); err != nil {
+		return nil, http.StatusInternalServerError, errors.New("could not check pending payments")
+	}
+	if duplicatePending {
+		return nil, http.StatusConflict, errors.New("an M-Pesa request for this amount is already in progress; approve it on your phone or wait two minutes")
+	}
+	var paymentID uuid.UUID
+	err = h.DBConn.QueryRowContext(ctx, `
+		INSERT INTO platform_payments(school_id, invoice_id, amount, method, phone_number, status, notes)
+		VALUES($1,$2,$3,'mpesa',$4,'pending','') RETURNING id`,
+		schoolID, invoiceID, strconv.FormatInt(amount, 10), phone).Scan(&paymentID)
+	if err != nil {
+		return nil, http.StatusInternalServerError, errors.New("could not create pending payment")
+	}
+	failPayment := func(reason error) (map[string]any, int, error) {
+		_, _ = h.DBConn.ExecContext(ctx, `UPDATE platform_payments SET status='failed' WHERE id=$1`, paymentID)
+		return nil, http.StatusBadGateway, reason
+	}
+	token, err := h.mpesaAccessToken(ctx, cfg)
+	if err != nil {
+		return failPayment(err)
+	}
+	result, err := h.sendSTKPush(ctx, cfg, token, phone, amount, "PLT", "School platform subscription")
+	if err != nil {
+		return failPayment(err)
+	}
+	_, err = h.DBConn.ExecContext(ctx, `INSERT INTO platform_mpesa_attempts(payment_id,checkout_request_id,merchant_request_id) VALUES($1,$2,$3)`, paymentID, result.CheckoutRequestID, result.MerchantRequestID)
+	if err != nil {
+		log.Printf("store M-Pesa checkout IDs for platform payment %s: %v", paymentID, err)
+		return failPayment(errors.New("STK prompt was sent but payment tracking failed; contact the platform administrator"))
+	}
+	message := result.CustomerMessage
+	if message == "" {
+		message = "M-Pesa prompt sent. Complete it on your phone to finish payment."
+	}
+	return map[string]any{
+		"success":           true,
+		"paymentId":         paymentID,
+		"status":            "pending",
+		"message":           message,
+		"customerMessage":   message,
+		"checkoutRequestId": result.CheckoutRequestID,
+		"merchantRequestId": result.MerchantRequestID,
+	}, http.StatusAccepted, nil
+}
+
+func (h *Apiconfig) MPesaCallback(w http.ResponseWriter, r *http.Request) {
+	_, expectedToken := h.mpesaCallbackSettings(r.Context())
 	providedToken := r.URL.Query().Get("token")
-	if subtle.ConstantTimeCompare([]byte(providedToken), []byte(cfg.callbackToken)) != 1 {
+	if expectedToken == "" || subtle.ConstantTimeCompare([]byte(providedToken), []byte(expectedToken)) != 1 {
 		http.Error(w, "unauthorized callback", http.StatusUnauthorized)
 		return
 	}
@@ -317,7 +488,12 @@ func (h *Apiconfig) MPesaCallback(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	var paymentID uuid.UUID
 	var merchantRequestID, amountText, status string
+	isPlatform := false
 	err = tx.QueryRowContext(r.Context(), `SELECT a.payment_id,a.merchant_request_id,p.amount::text,p.status FROM mpesa_payment_attempts a JOIN payments p ON p.id=a.payment_id WHERE a.checkout_request_id=$1 FOR UPDATE OF a,p`, stk.CheckoutRequestID).Scan(&paymentID, &merchantRequestID, &amountText, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		isPlatform = true
+		err = tx.QueryRowContext(r.Context(), `SELECT a.payment_id,a.merchant_request_id,p.amount::text,p.status FROM platform_mpesa_attempts a JOIN platform_payments p ON p.id=a.payment_id WHERE a.checkout_request_id=$1 FOR UPDATE OF a,p`, stk.CheckoutRequestID).Scan(&paymentID, &merchantRequestID, &amountText, &status)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		log.Printf("M-Pesa callback for unknown checkout request %s", stk.CheckoutRequestID)
 		w.WriteHeader(http.StatusOK)
@@ -335,7 +511,7 @@ func (h *Apiconfig) MPesaCallback(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"ResultCode":0,"ResultDesc":"Acknowledged"}`))
 		return
 	}
-	if status == "completed" || status == "cancelled" {
+	if status == "completed" || status == "cancelled" || status == "failed" {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ResultCode":0,"ResultDesc":"Already processed"}`))
 		return
@@ -362,16 +538,36 @@ func (h *Apiconfig) MPesaCallback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if stk.ResultCode == 0 && receipt != "" && resultDescription == stk.ResultDesc {
-		_, err = tx.ExecContext(r.Context(), `UPDATE payments SET status='completed',transaction_reference=$2,phone_number=COALESCE(NULLIF($3,''),phone_number),completed_at=NOW() WHERE id=$1`, paymentID, receipt, phone)
+	success := stk.ResultCode == 0 && receipt != "" && resultDescription == stk.ResultDesc
+	if success {
+		if isPlatform {
+			_, err = tx.ExecContext(r.Context(), `UPDATE platform_payments SET status='completed',reference=$2,phone_number=COALESCE(NULLIF($3,''),phone_number),paid_at=NOW() WHERE id=$1`, paymentID, receipt, phone)
+			if err == nil {
+				_, err = tx.ExecContext(r.Context(), `
+					UPDATE platform_invoices SET status='paid', updated_at=NOW()
+					WHERE id=(SELECT invoice_id FROM platform_payments WHERE id=$1)
+					  AND status='pending'
+					  AND amount <= (SELECT COALESCE(SUM(amount),0) FROM platform_payments WHERE invoice_id=platform_invoices.id AND status='completed')`, paymentID)
+			}
+		} else {
+			_, err = tx.ExecContext(r.Context(), `UPDATE payments SET status='completed',transaction_reference=$2,phone_number=COALESCE(NULLIF($3,''),phone_number),completed_at=NOW() WHERE id=$1`, paymentID, receipt, phone)
+		}
 	} else {
 		if stk.ResultCode == 0 && resultDescription == stk.ResultDesc {
 			resultDescription = "M-Pesa payment could not be verified"
 		}
-		_, err = tx.ExecContext(r.Context(), `UPDATE payments SET status='failed' WHERE id=$1`, paymentID)
+		if isPlatform {
+			_, err = tx.ExecContext(r.Context(), `UPDATE platform_payments SET status='failed' WHERE id=$1`, paymentID)
+		} else {
+			_, err = tx.ExecContext(r.Context(), `UPDATE payments SET status='failed' WHERE id=$1`, paymentID)
+		}
 	}
 	if err == nil {
-		_, err = tx.ExecContext(r.Context(), `UPDATE mpesa_payment_attempts SET result_code=$2,result_description=$3,receipt_number=NULLIF($4,''),callback_received_at=NOW() WHERE payment_id=$1`, paymentID, stk.ResultCode, resultDescription, receipt)
+		if isPlatform {
+			_, err = tx.ExecContext(r.Context(), `UPDATE platform_mpesa_attempts SET result_code=$2,result_description=$3,receipt_number=NULLIF($4,''),callback_received_at=NOW() WHERE payment_id=$1`, paymentID, stk.ResultCode, resultDescription, receipt)
+		} else {
+			_, err = tx.ExecContext(r.Context(), `UPDATE mpesa_payment_attempts SET result_code=$2,result_description=$3,receipt_number=NULLIF($4,''),callback_received_at=NOW() WHERE payment_id=$1`, paymentID, stk.ResultCode, resultDescription, receipt)
+		}
 	}
 	if err != nil {
 		log.Printf("update M-Pesa callback for payment %s: %v", paymentID, err)

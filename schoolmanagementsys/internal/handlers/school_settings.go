@@ -25,6 +25,13 @@ type schoolInfo struct {
 	SubscriptionStatus    string     `json:"subscriptionStatus"`
 	SubscriptionExpiresAt *string    `json:"subscriptionExpiresAt"`
 	SetupCompleted        bool       `json:"setupCompleted"`
+	MpesaBaseURL          string     `json:"mpesaBaseUrl"`
+	MpesaShortcode        string     `json:"mpesaShortcode"`
+	MpesaPasskey          string     `json:"mpesaPasskey"`
+	MpesaConsumerKey      string     `json:"mpesaConsumerKey"`
+	MpesaConsumerSecret   string     `json:"mpesaConsumerSecret"`
+	MpesaTransactionType  string     `json:"mpesaTransactionType"`
+	MpesaConfigured       bool       `json:"mpesaConfigured"`
 }
 
 func scanSchoolRow(scanner interface{ Scan(...any) error }) (schoolInfo, error) {
@@ -32,10 +39,12 @@ func scanSchoolRow(scanner interface{ Scan(...any) error }) (schoolInfo, error) 
 	var planID uuid.NullUUID
 	var expires sql.NullTime
 	err := scanner.Scan(&s.ID, &s.Name, &s.Code, &s.Level, &s.Location, &s.Contact, &s.Logo,
-		&s.Status, &planID, &s.PlanName, &s.SubscriptionStatus, &expires, &s.SetupCompleted)
+		&s.Status, &planID, &s.PlanName, &s.SubscriptionStatus, &expires, &s.SetupCompleted,
+		&s.MpesaBaseURL, &s.MpesaShortcode, &s.MpesaPasskey, &s.MpesaConsumerKey, &s.MpesaConsumerSecret, &s.MpesaTransactionType)
 	if err != nil {
 		return s, err
 	}
+	s.MpesaConfigured = s.MpesaShortcode != "" && s.MpesaPasskey != "" && s.MpesaConsumerKey != "" && s.MpesaConsumerSecret != ""
 	if planID.Valid {
 		id := planID.UUID
 		s.PlanID = &id
@@ -49,7 +58,8 @@ func scanSchoolRow(scanner interface{ Scan(...any) error }) (schoolInfo, error) 
 
 const schoolSelectColumns = `
 	s.id, s.name, s.code, s.level, s.location, s.contact, s.logo, s.status,
-	s.plan_id, COALESCE(p.name, ''), s.subscription_status, s.subscription_expires_at, s.setup_completed`
+	s.plan_id, COALESCE(p.name, ''), s.subscription_status, s.subscription_expires_at, s.setup_completed,
+	s.mpesa_base_url, s.mpesa_shortcode, s.mpesa_passkey, s.mpesa_consumer_key, s.mpesa_consumer_secret, s.mpesa_transaction_type`
 
 func (h *Apiconfig) GetSchoolSettings(w http.ResponseWriter, r *http.Request) {
 	row := h.DBConn.QueryRowContext(r.Context(), `
@@ -88,11 +98,17 @@ func validateLogo(logo string) error {
 func (h *Apiconfig) UpdateSchoolSettings(w http.ResponseWriter, r *http.Request) {
 	school := schoolID(r)
 	var req struct {
-		Name     string `json:"name"`
-		Level    string `json:"level"`
-		Location string `json:"location"`
-		Contact  string `json:"contact"`
-		Logo     string `json:"logo"`
+		Name                 string  `json:"name"`
+		Level                string  `json:"level"`
+		Location             string  `json:"location"`
+		Contact              string  `json:"contact"`
+		Logo                 string  `json:"logo"`
+		MpesaBaseURL         *string `json:"mpesaBaseUrl"`
+		MpesaShortcode       *string `json:"mpesaShortcode"`
+		MpesaPasskey         *string `json:"mpesaPasskey"`
+		MpesaConsumerKey     *string `json:"mpesaConsumerKey"`
+		MpesaConsumerSecret  *string `json:"mpesaConsumerSecret"`
+		MpesaTransactionType *string `json:"mpesaTransactionType"`
 	}
 	if err := decodeBody(w, r, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -112,6 +128,33 @@ func (h *Apiconfig) UpdateSchoolSettings(w http.ResponseWriter, r *http.Request)
 		WHERE id=$1`, school, req.Name, strings.TrimSpace(req.Level), strings.TrimSpace(req.Location), strings.TrimSpace(req.Contact), req.Logo); err != nil {
 		http.Error(w, "could not save school settings", http.StatusInternalServerError)
 		return
+	}
+	if req.MpesaShortcode != nil || req.MpesaPasskey != nil || req.MpesaConsumerKey != nil || req.MpesaConsumerSecret != nil || req.MpesaBaseURL != nil || req.MpesaTransactionType != nil {
+		str := func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return strings.TrimSpace(*p)
+		}
+		baseURL := strings.TrimRight(str(req.MpesaBaseURL), "/")
+		if baseURL == "" {
+			baseURL = "https://sandbox.safaricom.co.ke"
+		}
+		if !strings.HasPrefix(baseURL, "https://") {
+			http.Error(w, "M-Pesa base URL must start with https://", http.StatusBadRequest)
+			return
+		}
+		txType := str(req.MpesaTransactionType)
+		if txType == "" {
+			txType = "CustomerPayBillOnline"
+		}
+		if _, err := h.DBConn.ExecContext(r.Context(), `
+			UPDATE schools SET mpesa_base_url=$2, mpesa_shortcode=$3, mpesa_passkey=$4,
+			       mpesa_consumer_key=$5, mpesa_consumer_secret=$6, mpesa_transaction_type=$7, updated_at=NOW()
+			WHERE id=$1`, school, baseURL, str(req.MpesaShortcode), str(req.MpesaPasskey), str(req.MpesaConsumerKey), str(req.MpesaConsumerSecret), txType); err != nil {
+			http.Error(w, "could not save M-Pesa settings", http.StatusInternalServerError)
+			return
+		}
 	}
 	h.audit(r, school, "school.settings.update", "school", school.String(), map[string]any{"name": req.Name})
 	h.GetSchoolSettings(w, r)
