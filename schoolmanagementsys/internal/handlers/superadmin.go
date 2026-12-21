@@ -1228,7 +1228,7 @@ func (h *Apiconfig) SuperadminGetMPesaSettings(w http.ResponseWriter, r *http.Re
 		"consumerKey": consumerKey, "consumerSecret": consumerSecret,
 		"callbackUrl": callbackURL, "callbackToken": callbackToken,
 		"transactionType": transactionType,
-		"configured":     shortcode != "" && passkey != "" && consumerKey != "" && consumerSecret != "" && callbackURL != "",
+		"configured":      shortcode != "" && passkey != "" && consumerKey != "" && consumerSecret != "" && callbackURL != "",
 	})
 }
 
