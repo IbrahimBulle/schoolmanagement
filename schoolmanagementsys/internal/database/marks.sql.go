@@ -107,6 +107,8 @@ SELECT
     u.name AS student_name,
     un.name AS unit_name,
     t.name AS term_name,
+    COALESCE(s.class_id::text, '') AS class_id,
+    COALESCE(c.name, '') AS class_name,
     m.teaching_assignment_id,
     m.term_id,
     m.score,
@@ -120,6 +122,7 @@ JOIN users u ON s.user_id = u.id
 JOIN teaching_assignments ta ON m.teaching_assignment_id = ta.id
 JOIN units un ON ta.unit_id = un.id
 JOIN terms t ON m.term_id = t.id
+LEFT JOIN classes c ON c.id = s.class_id
 WHERE m.school_id = $1
 ORDER BY m.submitted_at DESC
 `
@@ -130,6 +133,8 @@ type GetAllMarksRow struct {
 	StudentName          string
 	UnitName             string
 	TermName             string
+	ClassID              string
+	ClassName            string
 	TeachingAssignmentID uuid.UUID
 	TermID               uuid.UUID
 	Score                string
@@ -154,6 +159,8 @@ func (q *Queries) GetAllMarks(ctx context.Context, schoolID uuid.UUID) ([]GetAll
 			&i.StudentName,
 			&i.UnitName,
 			&i.TermName,
+			&i.ClassID,
+			&i.ClassName,
 			&i.TeachingAssignmentID,
 			&i.TermID,
 			&i.Score,

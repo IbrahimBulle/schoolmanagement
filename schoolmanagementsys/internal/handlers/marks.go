@@ -82,6 +82,9 @@ func (h *Apiconfig) GetAllMarks(w http.ResponseWriter, r *http.Request) {
 		StudentName string    `json:"studentName"`
 		UnitName    string    `json:"unitName"`
 		TermName    string    `json:"termName"`
+		TermID      uuid.UUID `json:"termId"`
+		ClassID     string    `json:"classId"`
+		ClassName   string    `json:"className"`
 		Score       string    `json:"score"`
 		Status      string    `json:"status"`
 	}
@@ -92,6 +95,9 @@ func (h *Apiconfig) GetAllMarks(w http.ResponseWriter, r *http.Request) {
 			StudentName: mark.StudentName,
 			UnitName:    mark.UnitName,
 			TermName:    mark.TermName,
+			TermID:      mark.TermID,
+			ClassID:     mark.ClassID,
+			ClassName:   mark.ClassName,
 			Score:       mark.Score,
 			Status:      mark.Status,
 		})
@@ -181,6 +187,67 @@ func (h *Apiconfig) GetMarksByTeachingAssignment(w http.ResponseWriter, r *http.
 		return
 	}
 	writeJSON(w, marks)
+}
+
+// ReviewClassMarks approves or rejects every pending mark of one class
+// (optionally for one term) in a single request.
+func (h *Apiconfig) ReviewClassMarks(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
+	var req struct {
+		ClassID string `json:"classId"`
+		TermID  string `json:"termId"`
+		Status  string `json:"status"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	classID, err := uuid.Parse(req.ClassID)
+	if err != nil {
+		http.Error(w, "valid classId is required", http.StatusBadRequest)
+		return
+	}
+	if req.Status != "approved" && req.Status != "rejected" {
+		http.Error(w, "status must be approved or rejected", http.StatusBadRequest)
+		return
+	}
+	termID := uuid.NullUUID{}
+	if req.TermID != "" {
+		parsed, parseErr := uuid.Parse(req.TermID)
+		if parseErr != nil {
+			http.Error(w, "invalid termId", http.StatusBadRequest)
+			return
+		}
+		termID = uuid.NullUUID{UUID: parsed, Valid: true}
+	}
+	var approvedAt any
+	if req.Status == "approved" {
+		approvedAt = userID(r)
+	} else {
+		approvedAt = nil
+	}
+	_ = approvedAt
+	var result sql.Result
+	if req.Status == "approved" {
+		result, err = h.DBConn.ExecContext(r.Context(), `
+			UPDATE marks m SET status='approved', approved_by=$3, approved_at=NOW()
+			FROM students s
+			WHERE m.student_id=s.id AND s.class_id=$1 AND m.school_id=$2 AND m.status='pending'
+			  AND ($4::uuid IS NULL OR m.term_id=$4::uuid)`, classID, school, userID(r), termID)
+	} else {
+		result, err = h.DBConn.ExecContext(r.Context(), `
+			UPDATE marks m SET status='rejected', approved_by=$3, approved_at=NULL
+			FROM students s
+			WHERE m.student_id=s.id AND s.class_id=$1 AND m.school_id=$2 AND m.status='pending'
+			  AND ($4::uuid IS NULL OR m.term_id=$4::uuid)`, classID, school, userID(r), termID)
+	}
+	if err != nil {
+		http.Error(w, "failed to review class marks", http.StatusInternalServerError)
+		return
+	}
+	affected, _ := result.RowsAffected()
+	h.audit(r, school, "mark.review_class", "class", classID.String(), map[string]any{"status": req.Status, "termId": req.TermID, "marks": affected})
+	writeJSON(w, map[string]any{"updated": affected, "status": req.Status})
 }
 
 func (h *Apiconfig) UpdateMarkStatus(w http.ResponseWriter, r *http.Request) {

@@ -39,7 +39,6 @@ const navByRole = {
         ["Academics", FiBookOpen],
         ["Fees & payments", FiDollarSign],
         ["Reports", FiFileText],
-        ["Guardians", FiUsers],
         ["Users", FiUser],
         ["Platform billing", FiCreditCard],
         ["School settings", FiSettings],
@@ -223,14 +222,12 @@ function App() {
       school: result?.school || null,
     }));
     setLogin(false);
-    // Pull the complete session (school profile and setup state) right after login.
-    if (authenticatedRole === "admin") {
-      try {
-        const session = await apiGet("/session");
-        applySession(session);
-      } catch {
-        // Keep login response values if the session fetch fails.
-      }
+    // Pull the complete session (school profile, logo and setup state) right after login.
+    try {
+      const session = await apiGet("/session");
+      applySession(session);
+    } catch {
+      // Keep login response values if the session fetch fails.
     }
     notify(needsPasswordChange ? "Please change your password to continue" : "Welcome back");
   }

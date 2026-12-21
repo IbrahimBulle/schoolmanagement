@@ -179,6 +179,7 @@ func main() {
 
 	// Marks: administrators review and approve.
 	mux.Handle("GET /marks", admin(apicfg.GetAllMarks))
+	mux.Handle("POST /marks/review-class", admin(apicfg.ReviewClassMarks))
 	mux.Handle("GET /marks/{id}", admin(apicfg.GetMark))
 	mux.Handle("PUT /marks/{id}/status", admin(apicfg.UpdateMarkStatus))
 	mux.Handle("DELETE /marks/{id}", admin(apicfg.DeleteMark))

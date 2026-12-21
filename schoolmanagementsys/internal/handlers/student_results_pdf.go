@@ -77,22 +77,43 @@ func (h *Apiconfig) writeStudentResultsPDF(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "could not load approved student marks", http.StatusInternalServerError)
 		return
 	}
-	schoolName := h.schoolName(r, school)
+	if len(results) == 0 {
+		http.Error(w, "Results are not available for the selected year and exam term.", http.StatusNotFound)
+		return
+	}
+	brand := h.loadSchoolBrand(r.Context(), school)
+	schoolName := brand.Name
+	if schoolName == "" {
+		schoolName = h.schoolName(r, school)
+	}
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetMargins(15, 15, 15)
 	pdf.SetAutoPageBreak(true, 16)
 	pdf.AddPage()
-	pdf.SetDrawColor(185, 193, 188)
-	pdf.Rect(16, 16, 28, 28, "D")
-	pdf.SetFont("Arial", "", 8)
-	pdf.SetTextColor(120, 128, 123)
-	pdf.SetXY(16, 27)
-	pdf.CellFormat(28, 5, "LOGO", "", 0, "C", false, 0, "")
+	if !addPDFLogo(pdf, brand.Logo, 16, 16, 28) {
+		pdf.SetDrawColor(185, 193, 188)
+		pdf.Rect(16, 16, 28, 28, "D")
+		pdf.SetFont("Arial", "B", 18)
+		pdf.SetTextColor(35, 52, 43)
+		initial := "S"
+		if trimmed := strings.TrimSpace(schoolName); trimmed != "" {
+			initial = strings.ToUpper(trimmed[:1])
+		}
+		pdf.SetXY(16, 23)
+		pdf.CellFormat(28, 12, initial, "", 0, "C", false, 0, "")
+	}
 	pdf.SetXY(48, 17)
 	pdf.SetTextColor(35, 52, 43)
 	pdf.SetFont("Arial", "B", 15)
 	pdf.MultiCell(146, 8, schoolName, "", "C", false)
 	pdf.SetX(48)
+	pdf.SetFont("Arial", "", 8)
+	pdf.SetTextColor(100, 110, 105)
+	subline := strings.TrimSpace(strings.Join(nonEmptyStrings(brand.Level, brand.Location, brand.Contact), " · "))
+	if subline != "" {
+		pdf.CellFormat(146, 5, subline, "", 1, "C", false, 0, "")
+		pdf.SetX(48)
+	}
 	pdf.SetFont("Arial", "", 9)
 	pdf.CellFormat(146, 6, "OFFICE OF THE PRINCIPAL / ACADEMIC REGISTRAR", "", 1, "C", false, 0, "")
 	pdf.SetX(48)
@@ -121,9 +142,6 @@ func (h *Apiconfig) writeStudentResultsPDF(w http.ResponseWriter, r *http.Reques
 	pdf.Ln(-1)
 	pdf.SetFont("Arial", "", 9)
 	pdf.SetTextColor(45, 50, 47)
-	if len(results) == 0 {
-		pdf.CellFormat(180, 9, "No approved results are available for this term.", "1", 1, "L", false, 0, "")
-	}
 	totalPoints := 0
 	for _, mark := range results {
 		level := strings.TrimSpace(mark.GradeCode + " " + mark.PerformanceLevel)

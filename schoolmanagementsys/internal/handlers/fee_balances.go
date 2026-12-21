@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/IbrahimBulle/schoolmanagement/internal/database"
 	"github.com/google/uuid"
@@ -41,7 +42,11 @@ func (h *Apiconfig) DownloadClassFeeBalancesPDF(w http.ResponseWriter, r *http.R
 		http.Error(w, "class not found", http.StatusNotFound)
 		return
 	}
-	schoolName := h.schoolName(r, school)
+	brand := h.loadSchoolBrand(r.Context(), school)
+	schoolName := brand.Name
+	if schoolName == "" {
+		schoolName = h.schoolName(r, school)
+	}
 	balances, err := h.DB.GetClassFeeBalances(r.Context(), database.GetClassFeeBalancesParams{ClassID: classID, SchoolID: school})
 	if err != nil {
 		http.Error(w, "failed to load class fee balances", http.StatusInternalServerError)
@@ -51,10 +56,31 @@ func (h *Apiconfig) DownloadClassFeeBalancesPDF(w http.ResponseWriter, r *http.R
 	pdf.SetMargins(15, 15, 15)
 	pdf.SetAutoPageBreak(true, 15)
 	pdf.AddPage()
-	pdf.SetFont("Arial", "B", 18)
-	pdf.CellFormat(267, 11, schoolName+" - STUDENT FEE BALANCES", "", 1, "L", false, 0, "")
+	if !addPDFLogo(pdf, brand.Logo, 15, 14, 20) {
+		pdf.SetDrawColor(185, 193, 188)
+		pdf.Rect(15, 14, 20, 20, "D")
+		pdf.SetFont("Arial", "B", 13)
+		initial := "S"
+		if trimmed := strings.TrimSpace(schoolName); trimmed != "" {
+			initial = strings.ToUpper(trimmed[:1])
+		}
+		pdf.SetXY(15, 18)
+		pdf.CellFormat(20, 12, initial, "", 0, "C", false, 0, "")
+	}
+	pdf.SetXY(40, 13)
+	pdf.SetFont("Arial", "B", 16)
+	pdf.CellFormat(242, 10, schoolName+" - STUDENT FEE BALANCES", "", 1, "L", false, 0, "")
+	pdf.SetX(40)
+	pdf.SetFont("Arial", "", 10)
+	pdf.SetTextColor(100, 110, 105)
+	subline := strings.TrimSpace(strings.Join(nonEmptyStrings(brand.Level, brand.Location, brand.Contact), " · "))
+	if subline != "" {
+		pdf.CellFormat(242, 6, subline, "", 1, "L", false, 0, "")
+		pdf.SetX(40)
+	}
+	pdf.SetTextColor(35, 45, 39)
 	pdf.SetFont("Arial", "", 11)
-	pdf.CellFormat(267, 8, fmt.Sprintf("Class: %s", className), "", 1, "L", false, 0, "")
+	pdf.CellFormat(242, 7, fmt.Sprintf("Class: %s", className), "", 1, "L", false, 0, "")
 	pdf.Ln(5)
 	widths := []float64{57, 48, 47, 47, 55}
 	headers := []string{"Student", "Admission number", "Billed (KES)", "Paid (KES)", "Remaining (KES)"}

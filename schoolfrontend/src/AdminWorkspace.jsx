@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "./api";
 import { FiBookOpen, FiCheck, FiClock, FiDownload, FiPlus, FiTrash2, FiUploadCloud, FiUsers } from "react-icons/fi";
 import FeeManagement from "./FeeManagement";
-import { GuardiansPage, PlatformBillingPage, SchoolSettingsPage, UsersPage } from "./AdminManagementPages";
+import { PlatformBillingPage, SchoolSettingsPage, UsersPage } from "./AdminManagementPages";
 import { printBrandedReport } from "./brandedReport";
 
 const read = (row, ...keys) => {
@@ -113,10 +113,9 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
           "/teaching_assignments",
         ],
         "Grading system": ["/grading-scales"],
-        Academics: ["/terms", "/marks"],
+        Academics: ["/terms", "/marks", "/classes"],
         "Fees & payments": [],
         Reports: ["/students", "/teachers", "/classes", "/terms", "/marks"],
-        Guardians: [],
         Users: [],
         "School settings": [],
       };
@@ -422,6 +421,16 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
       onNotify(actionError.message || "Could not update the mark.", "error");
     }
   }
+  async function reviewClassMarks(classId, termId, status) {
+    try {
+      const result = await apiPost("/marks/review-class", { classId, termId, status });
+      onNotify(`${read(result, "updated") || 0} mark(s) ${status}`);
+      refresh();
+    } catch (actionError) {
+      setError(actionError.message);
+      onNotify(actionError.message || "Could not review the class marks.", "error");
+    }
+  }
   async function removeRecord(path, label) {
     if (!window.confirm(`Delete this ${label}? This cannot be undone.`)) return;
     try {
@@ -524,9 +533,11 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
       <AcademicsPage
         terms={terms}
         marks={marks}
+        classes={classes}
         create={() => setDialog("term")}
         edit={(record) => setDialog({ type: "edit-term", record })}
         onStatus={changeMarkStatus}
+        onReviewClass={reviewClassMarks}
         onDeleteMark={(id) => removeRecord(`/marks/${id}`, "mark")}
       />
     );
@@ -543,8 +554,6 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
         onExport={exportReport}
       />
     );
-  if (page === "Guardians")
-    content = <GuardiansPage onNotify={onNotify} />;
   if (page === "Users")
     content = <UsersPage onNotify={onNotify} />;
   if (page === "Platform billing")
@@ -1489,7 +1498,20 @@ function GradingSystemPage({ gradingScales, create, edit, remove }) {
   );
 }
 
-function AcademicsPage({ terms, marks, create, edit, onStatus, onDeleteMark }) {
+function AcademicsPage({ terms, marks, classes, create, edit, onStatus, onReviewClass, onDeleteMark }) {
+  const [classFilter, setClassFilter] = useState("");
+  const [termFilter, setTermFilter] = useState("");
+  const [showAll, setShowAll] = useState(true);
+  const filteredMarks = marks.filter((mark) => {
+    const markClass = String(read(mark, "classId", "ClassID") || "");
+    const markTerm = String(read(mark, "termId", "TermID") || "");
+    const matchClass = !classFilter || markClass === classFilter;
+    const matchTerm = !termFilter || markTerm === termFilter;
+    const status = String(read(mark, "status", "Status") || "").toLowerCase();
+    return matchClass && matchTerm && (showAll || status === "pending");
+  });
+  const pendingInScope = filteredMarks.filter((mark) => String(read(mark, "status", "Status") || "").toLowerCase() === "pending");
+  const canBulkReview = Boolean(classFilter) && pendingInScope.length > 0;
   return (
     <>
       <Heading
@@ -1542,14 +1564,57 @@ function AcademicsPage({ terms, marks, create, edit, onStatus, onDeleteMark }) {
         <div className="panel-title">
           <div>
             <h3>Marks for approval</h3>
-            <p>Approve or reject submissions made by teachers.</p>
+            <p>Choose a class to review its marks, or view all marks. Approve or reject submissions made by teachers.</p>
           </div>
+        </div>
+        <div className="filter-row" style={{ padding: "0 24px" }}>
+          <label className="admin-field">Class
+            <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
+              <option value="">All classes</option>
+              {classes.map((classItem) => (
+                <option key={idOf(classItem)} value={String(idOf(classItem))}>{read(classItem, "name", "Name")}</option>
+              ))}
+            </select>
+          </label>
+          <label className="admin-field">Exam / Term
+            <select value={termFilter} onChange={(event) => setTermFilter(event.target.value)}>
+              <option value="">All terms</option>
+              {terms.map((term) => (
+                <option key={idOf(term)} value={String(idOf(term))}>{read(term, "name", "Name")} {read(term, "year", "Year")}</option>
+              ))}
+            </select>
+          </label>
+          <label className="check-row" style={{ marginBottom: 6 }}>
+            <input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} />
+            <span>Show all marks (not only pending)</span>
+          </label>
+          {classFilter && (
+            <div className="row-actions">
+              <button
+                className="button primary small"
+                disabled={!canBulkReview}
+                onClick={() => onReviewClass(classFilter, termFilter, "approved")}
+              >
+                Approve all pending ({pendingInScope.length})
+              </button>
+              <button
+                className="button secondary small"
+                disabled={!canBulkReview}
+                onClick={() => {
+                  if (window.confirm("Reject all pending marks for this class?")) onReviewClass(classFilter, termFilter, "rejected");
+                }}
+              >
+                Reject all pending
+              </button>
+            </div>
+          )}
         </div>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>STUDENT</th>
+                <th>CLASS</th>
                 <th>UNIT</th>
                 <th>TERM</th>
                 <th>SCORE</th>
@@ -1558,13 +1623,14 @@ function AcademicsPage({ terms, marks, create, edit, onStatus, onDeleteMark }) {
               </tr>
             </thead>
             <tbody>
-              {marks.map((mark) => {
+              {filteredMarks.map((mark) => {
                 const status = String(
                   read(mark, "status", "Status"),
                 ).toLowerCase();
                 return (
                   <tr key={idOf(mark)}>
                     <td>{read(mark, "studentName", "StudentName")}</td>
+                    <td>{read(mark, "className", "ClassName") || "—"}</td>
                     <td>{read(mark, "unitName", "UnitName")}</td>
                     <td>{read(mark, "termName", "TermName")}</td>
                     <td>{read(mark, "score", "Score")}</td>
@@ -1605,8 +1671,8 @@ function AcademicsPage({ terms, marks, create, edit, onStatus, onDeleteMark }) {
               })}
             </tbody>
           </table>
-          {!marks.length && (
-            <div className="empty-state">No marks submitted yet.</div>
+          {!filteredMarks.length && (
+            <div className="empty-state">{marks.length ? "No marks match the selected class or exam term." : "No marks submitted yet."}</div>
           )}
         </div>
       </div>

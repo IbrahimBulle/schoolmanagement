@@ -261,11 +261,8 @@ export function StudentResults({ school }) {
         if (!alive) return;
         const available = Array.isArray(data) ? data : [];
         setTerms(available);
-        const active = available.find((item) => String(get(item, "status", "Status")).toLowerCase() === "active") || available[0];
-        if (active) {
-          setSelectedYear(String(get(active, "year", "Year")));
-          setSelectedTermID(String(get(active, "id", "ID")));
-        }
+        setSelectedYear("");
+        setSelectedTermID("");
         setError("");
       })
       .catch((err) => alive && setError(message(err)))
@@ -311,12 +308,22 @@ export function StudentResults({ school }) {
 
   function chooseYear(year) {
     setSelectedYear(year);
-    const first = terms.find((item) => String(get(item, "year", "Year")) === year);
-    setSelectedTermID(first ? String(get(first, "id", "ID")) : "");
+    setSelectedTermID("");
   }
 
   function downloadResultSlip() {
-    if (!selectedTermID || !selectedTerm) return;
+    if (!selectedYear) {
+      setError("Choose a year first.");
+      return;
+    }
+    if (!selectedTermID || !selectedTerm) {
+      setError("Choose an exam term first.");
+      return;
+    }
+    if (!results.length) {
+      setError(`Results are not available for ${get(selectedTerm, "name", "Name")} ${get(selectedTerm, "year", "Year")}. Choose another year or exam term.`);
+      return;
+    }
     setError("");
     try {
       printBrandedReport({
@@ -366,16 +373,18 @@ export function StudentResults({ school }) {
               <p>{results.length} result{results.length === 1 ? "" : "s"} for the selected term</p>
             </div>
             <div className="results-filters">
-              <button className="button primary small" disabled={!selectedTermID || resultsLoading} onClick={downloadResultSlip}>Print / save result PDF</button>
+              <button className="button primary small" disabled={!selectedYear || !selectedTermID || resultsLoading || !results.length} onClick={downloadResultSlip}>Print / save result PDF</button>
               <label>
                 Year{" "}
                 <select id="results-year" name="resultsYear" value={selectedYear} onChange={(event) => chooseYear(event.target.value)}>
+                  <option value="">Choose year</option>
                   {years.map((year) => <option key={year} value={year}>{year}</option>)}
                 </select>
               </label>
               <label>
-                Term{" "}
-                <select id="results-term" name="resultsTerm" value={selectedTermID} onChange={(event) => setSelectedTermID(event.target.value)}>
+                Exam / Term{" "}
+                <select id="results-term" name="resultsTerm" value={selectedTermID} onChange={(event) => setSelectedTermID(event.target.value)} disabled={!selectedYear}>
+                  <option value="">Choose exam term</option>
                   {yearTerms.map((term) => (
                     <option key={get(term, "id", "ID")} value={get(term, "id", "ID")}>{get(term, "name", "Name")}</option>
                   ))}
@@ -387,9 +396,13 @@ export function StudentResults({ school }) {
             <div className="result-header">
               <span>UNIT</span><span>TERM</span><span>SCORE</span><span>CBC LEVEL</span>
             </div>
-            {resultsLoading ? (
+            {!selectedYear ? (
+              <p className="empty-state">Choose a year and an exam term to view results.</p>
+            ) : !selectedTermID ? (
+              <p className="empty-state">Choose an exam term to view results for {selectedYear}.</p>
+            ) : resultsLoading ? (
               <p className="empty-state">Loading results...</p>
-            ) : (
+            ) : results.length ? (
               results.map((row) => (
                 <div className="result-table-row" key={rowKey(row)}>
                   <span>{get(row, "unitName", "UnitName", "unit_name")}</span>
@@ -398,9 +411,8 @@ export function StudentResults({ school }) {
                   <span>{get(row, "gradeCode", "GradeCode", "grade_code") || "—"}</span>
                 </div>
               ))
-            )}
-            {!resultsLoading && !results.length && (
-              <p className="empty-state">No approved marks for this student in the selected term yet. Units appear here when a mark has been recorded and approved.</p>
+            ) : (
+              <p className="empty-state">Results are not available for {get(selectedTerm, "name", "Name")} {get(selectedTerm, "year", "Year")}. Choose another year or exam term.</p>
             )}
           </div>
         </section>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jung-kurt/gofpdf"
@@ -27,12 +28,36 @@ func (h *Apiconfig) DownloadFeeStructurePDF(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "failed to fetch fee items", http.StatusInternalServerError)
 		return
 	}
+	brand := h.loadSchoolBrand(r.Context(), school)
 	pdf := gofpdf.New("P", "mm", "A4", "")
 	pdf.SetMargins(15, 15, 15)
 	pdf.SetAutoPageBreak(true, 15)
 	pdf.AddPage()
-	pdf.SetFont("Arial", "B", 18)
-	pdf.CellFormat(180, 12, "SCHOOL FEES STRUCTURE", "", 1, "C", false, 0, "")
+	if !addPDFLogo(pdf, brand.Logo, 15, 15, 26) {
+		pdf.SetDrawColor(185, 193, 188)
+		pdf.Rect(15, 15, 26, 26, "D")
+		pdf.SetFont("Arial", "B", 16)
+		initial := "S"
+		if trimmed := strings.TrimSpace(brand.Name); trimmed != "" {
+			initial = strings.ToUpper(trimmed[:1])
+		}
+		pdf.SetXY(15, 21)
+		pdf.CellFormat(26, 12, initial, "", 0, "C", false, 0, "")
+	}
+	pdf.SetXY(45, 16)
+	pdf.SetFont("Arial", "B", 15)
+	pdf.CellFormat(150, 9, brand.Name, "", 1, "L", false, 0, "")
+	pdf.SetX(45)
+	pdf.SetFont("Arial", "", 9)
+	pdf.SetTextColor(100, 110, 105)
+	subline := strings.TrimSpace(strings.Join(nonEmptyStrings(brand.Level, brand.Location, brand.Contact), " · "))
+	if subline != "" {
+		pdf.CellFormat(150, 6, subline, "", 1, "L", false, 0, "")
+	}
+	pdf.SetY(46)
+	pdf.SetTextColor(35, 52, 43)
+	pdf.SetFont("Arial", "B", 16)
+	pdf.CellFormat(180, 11, "SCHOOL FEES STRUCTURE", "", 1, "C", false, 0, "")
 	pdf.Ln(3)
 	pdf.SetFont("Arial", "", 11)
 	pdf.CellFormat(180, 8, fmt.Sprintf("Fee Structure: %s", structure.Name), "", 1, "L", false, 0, "")

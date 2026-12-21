@@ -122,15 +122,21 @@ func (h *Apiconfig) loadPlatformMPesaConfig(ctx context.Context) (mpesaConfig, e
 		return mpesaConfig{}, err
 	}
 	callbackURL, token := h.mpesaCallbackSettings(ctx)
+	first := func(value, fallback string) string {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+		return fallback
+	}
 	cfg := mpesaConfig{
-		baseURL:         envValue(baseURL, envValue("MPESA_BASE_URL", "https://sandbox.safaricom.co.ke")),
-		shortcode:       envValue(shortcode, strings.TrimSpace(os.Getenv("MPESA_SHORTCODE"))),
-		passkey:         envValue(passkey, strings.TrimSpace(os.Getenv("MPESA_PASSKEY"))),
-		consumerKey:     envValue(consumerKey, strings.TrimSpace(os.Getenv("MPESA_CONSUMER_KEY"))),
-		consumerSecret:  envValue(consumerSecret, strings.TrimSpace(os.Getenv("MPESA_CONSUMER_SECRET"))),
+		baseURL:         first(baseURL, envValue("MPESA_BASE_URL", "https://sandbox.safaricom.co.ke")),
+		shortcode:       first(shortcode, strings.TrimSpace(os.Getenv("MPESA_SHORTCODE"))),
+		passkey:         first(passkey, strings.TrimSpace(os.Getenv("MPESA_PASSKEY"))),
+		consumerKey:     first(consumerKey, strings.TrimSpace(os.Getenv("MPESA_CONSUMER_KEY"))),
+		consumerSecret:  first(consumerSecret, strings.TrimSpace(os.Getenv("MPESA_CONSUMER_SECRET"))),
 		callbackURL:     callbackURL,
 		callbackToken:   token,
-		transactionType: envValue(transactionType, envValue("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline")),
+		transactionType: first(transactionType, envValue("MPESA_TRANSACTION_TYPE", "CustomerPayBillOnline")),
 	}
 	if cfg.baseURL == "" {
 		cfg.baseURL = "https://sandbox.safaricom.co.ke"
