@@ -289,31 +289,69 @@ export function TeacherClasses() {
 
 export function TeacherStudents() {
   const { assignments, error, loading } = useTeacherData();
+  const [studentClass, setStudentClass] = useState("");
   const [students, setStudents] = useState([]);
+  const [rosterLoading, setRosterLoading] = useState(false);
+  const [rosterError, setRosterError] = useState("");
   const [search, setSearch] = useState("");
+  const classes = useMemo(() => {
+    const seen = new Set();
+    return assignments.reduce((list, assignment) => {
+      const classId = String(get(assignment, "classId", "ClassID") || "");
+      if (!classId || seen.has(classId)) return list;
+      seen.add(classId);
+      list.push({
+        id: classId,
+        name: get(assignment, "className", "ClassName") || "Class",
+      });
+      return list;
+    }, []);
+  }, [assignments]);
   useEffect(() => {
+    if (!classes.length) {
+      setStudentClass("");
+      return;
+    }
+    if (!classes.some((item) => item.id === studentClass)) {
+      setStudentClass(classes[0].id);
+    }
+  }, [classes, studentClass]);
+  useEffect(() => {
+    if (!studentClass) {
+      setStudents([]);
+      setRosterLoading(false);
+      return undefined;
+    }
     let alive = true;
-    const classIds = [
-      ...new Set(
-        assignments.map((a) => get(a, "classId", "ClassID")).filter(Boolean),
-      ),
-    ];
-    Promise.all(
-      classIds.map((classId) =>
-        apiGet(`/teachers/me/classes/${classId}/students`).catch(() => []),
-      ),
-    ).then((lists) => {
-      if (alive)
-        setStudents([...new Map(lists.flat().map((s) => [id(s), s])).values()]);
-    });
+    setRosterLoading(true);
+    setRosterError("");
+    setStudents([]);
+    apiGet(`/teachers/me/classes/${studentClass}/students`)
+      .then((list) => {
+        if (alive) setStudents(Array.isArray(list) ? list : []);
+      })
+      .catch((loadError) => {
+        if (alive) {
+          setRosterError(displayError(loadError));
+          setStudents([]);
+        }
+      })
+      .finally(() => {
+        if (alive) setRosterLoading(false);
+      });
     return () => {
       alive = false;
     };
-  }, [assignments]);
-  const filtered = students.filter((s) =>
-    get(s, "name", "Name")
-      .toLowerCase()
-      .includes(search.toLowerCase()),
+  }, [studentClass]);
+  const selectedClass = classes.find((item) => item.id === studentClass);
+  const needle = search.trim().toLowerCase();
+  const filtered = students.filter(
+    (s) =>
+      !needle ||
+      String(get(s, "name", "Name")).toLowerCase().includes(needle) ||
+      String(get(s, "admissionNumber", "AdmissionNumber"))
+        .toLowerCase()
+        .includes(needle),
   );
   return (
     <>
@@ -321,43 +359,74 @@ export function TeacherStudents() {
         <div>
           <span className="eyebrow">YOUR ROSTER</span>
           <h1>My students</h1>
-          <p>Students in classes assigned to you.</p>
+          <p>Choose a class to view its students.</p>
         </div>
-        <input
-          id="teacher-student-search"
-          name="studentSearch"
-          className="form-input"
-          placeholder="Search name or admission number"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div className="heading-actions">
+          <label className="field-label" htmlFor="teacher-class-filter">
+            Class
+          </label>
+          <select
+            id="teacher-class-filter"
+            name="classId"
+            className="form-input"
+            value={studentClass}
+            onChange={(e) => setStudentClass(e.target.value)}
+          >
+            {!classes.length && <option value="">No assigned classes</option>}
+            {classes.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <input
+            id="teacher-student-search"
+            name="studentSearch"
+            className="form-input"
+            placeholder="Search name or admission number"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </header>
-      {error && <div className="admin-notice error">{error}</div>}
+      {(error || rosterError) && (
+        <div className="admin-notice error">{error || rosterError}</div>
+      )}
       {loading ? (
         <div className="admin-loading">Loading student list...</div>
+      ) : !classes.length ? (
+        <div className="admin-notice">No assigned classes are available yet.</div>
       ) : (
         <section className="panel">
           <div className="panel-title">
             <div>
               <h3>{filtered.length} students</h3>
-              <p>From your assigned classes.</p>
+              <p>
+                {selectedClass ? selectedClass.name : "Selected class"}
+              </p>
             </div>
           </div>
           <div className="simple-list">
-            {filtered.map((s) => (
-              <div className="assessment-row" key={id(s)}>
-                <span className="simple-icon"><FiUsers aria-hidden="true" /></span>
-                <div className="simple-copy">
-                  {get(s, "name", "Name") || "Unnamed student"}
-                  <span>{get(s, "admissionNumber", "AdmissionNumber")}</span>
+            {rosterLoading && (
+              <p className="empty-state">Loading students...</p>
+            )}
+            {!rosterLoading &&
+              filtered.map((s) => (
+                <div className="assessment-row" key={id(s)}>
+                  <span className="simple-icon">
+                    <FiUsers aria-hidden="true" />
+                  </span>
+                  <div className="simple-copy">
+                    {get(s, "name", "Name") || "Unnamed student"}
+                    <span>
+                      {get(s, "admissionNumber", "AdmissionNumber")}
+                    </span>
+                  </div>
+                  <span>{selectedClass ? selectedClass.name : ""}</span>
                 </div>
-                <span>{get(s, "classId", "ClassID")}</span>
-              </div>
-            ))}
-            {!filtered.length && (
-              <p className="empty-state">
-                No students found in your assigned classes.
-              </p>
+              ))}
+            {!rosterLoading && !filtered.length && (
+              <p className="empty-state">No students found in this class.</p>
             )}
           </div>
         </section>

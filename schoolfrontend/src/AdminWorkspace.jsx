@@ -94,6 +94,7 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
   const [studentPageResult, setStudentPageResult] = useState(null);
   const [studentPage, setStudentPage] = useState(1);
   const [studentPageLoading, setStudentPageLoading] = useState(false);
+  const [studentClass, setStudentClass] = useState("");
   const [savingAction, setSavingAction] = useState(false);
   const savingActionRef = useRef(false);
 
@@ -144,13 +145,29 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
     };
   }, [page, refreshKey]);
 
+  // Students are shown one class at a time. Select the first class by default.
+  useEffect(() => {
+    if (page !== "Students") return;
+    const list = rows(data["/classes"]);
+    if (!list.length) return;
+    if (!studentClass || !list.some((item) => String(idOf(item)) === String(studentClass))) {
+      setStudentClass(String(idOf(list[0])));
+    }
+  }, [page, data, studentClass]);
+
   useEffect(() => {
     if (page !== "Students") return undefined;
+    if (!studentClass) {
+      setStudentPageResult(null);
+      setStudentPageLoading(false);
+      return undefined;
+    }
     let current = true;
     const query = new URLSearchParams({
       page: String(studentPage),
       pageSize: String(STUDENTS_PAGE_SIZE),
       search,
+      classId: studentClass,
     });
     setStudentPageLoading(true);
     apiGet(`/students/page?${query}`)
@@ -166,11 +183,11 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
     return () => {
       current = false;
     };
-  }, [page, refreshKey, search, studentPage]);
+  }, [page, refreshKey, search, studentPage, studentClass]);
 
   useEffect(() => {
     setStudentPage(1);
-  }, [search]);
+  }, [search, studentClass]);
 
   const classes = rows(data["/classes"]);
   const students = rows(data["/students"]);
@@ -485,6 +502,9 @@ export default function AdminWorkspace({ page, search = "", onNotify, school, on
     content = (
       <StudentsPage
         students={pagedStudents}
+        classes={classes}
+        classId={studentClass}
+        onClassChange={setStudentClass}
         total={read(studentPageResult, "total", "Total") || 0}
         page={read(studentPageResult, "page", "Page") || studentPage}
         totalPages={read(studentPageResult, "totalPages", "TotalPages") || 0}
@@ -1072,6 +1092,9 @@ function LiveStat({ label, value, detail }) {
 
 function StudentsPage({
   students,
+  classes,
+  classId,
+  onClassChange,
   total,
   page,
   totalPages,
@@ -1081,17 +1104,35 @@ function StudentsPage({
   edit,
   reset,
 }) {
+  const selectedClass = classes.find((item) => String(idOf(item)) === String(classId));
   return (
     <>
       <Heading
         eyebrow="SCHOOL DIRECTORY"
         title="Students"
-        subtitle="Student records loaded from the school database."
+        subtitle="Student records per class from the school database."
         actions={<ActionButton onClick={open} icon={FiPlus}>Add student</ActionButton>}
       />
       <div className="toolbar">
+        <label className="admin-field">
+          Class
+          <select
+            id="students-class-filter"
+            name="classId"
+            value={classId}
+            onChange={(event) => onClassChange(event.target.value)}
+          >
+            {!classes.length && <option value="">No classes yet</option>}
+            {classes.map((item) => (
+              <option key={idOf(item)} value={String(idOf(item))}>
+                {read(item, "name", "Name")}
+              </option>
+            ))}
+          </select>
+        </label>
         <span className="result-count">
           <strong>{total}</strong> matching records
+          {selectedClass ? ` in ${read(selectedClass, "name", "Name")}` : ""}
         </span>
       </div>
       <div className="panel table-panel">
@@ -1147,8 +1188,10 @@ function StudentsPage({
           </table>
           {loading ? (
             <div className="empty-state">Loading students...</div>
+          ) : !classes.length ? (
+            <div className="empty-state">Create a class first to view its students.</div>
           ) : !students.length ? (
-            <div className="empty-state">No students found.</div>
+            <div className="empty-state">No students found in this class.</div>
           ) : null}
         </div>
       </div>
