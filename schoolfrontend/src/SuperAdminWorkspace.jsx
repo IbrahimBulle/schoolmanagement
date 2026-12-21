@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  FiDownload, FiPlus, FiRefreshCw, FiTrash2, FiUploadCloud, FiX,
+  FiArchive, FiDatabase, FiDownload, FiPlus, FiRefreshCw, FiTrash2, FiUploadCloud, FiX,
 } from "react-icons/fi";
 import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "./api";
 
@@ -848,8 +848,19 @@ function BackupsPage({ onNotify }) {
   const [scope, setScope] = useState("platform");
   const [schoolId, setSchoolId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [restoringId, setRestoringId] = useState("");
   const list = Array.isArray(backups.data) ? backups.data : [];
   const schoolList = Array.isArray(schools.data) ? schools.data : [];
+  const platformCount = list.filter((record) => record.scope === "platform").length;
+  const schoolCount = list.length - platformCount;
+  const totalBytes = list.reduce((sum, record) => sum + Number(record.sizeBytes || 0), 0);
+  const sizeText = (bytes) => {
+    const value = Number(bytes || 0);
+    if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(value / 1024))} KB`;
+  };
+  const stamp = (value) => String(value || "").replace("T", " ").slice(0, 19) || "—";
+  const canCreate = !busy && (scope === "platform" || Boolean(schoolId));
 
   async function create() {
     if (scope === "school" && !schoolId) {
@@ -883,6 +894,7 @@ function BackupsPage({ onNotify }) {
       : `Restoring this school backup replaces all records for ${record.schoolName}. Continue?`;
     if (!window.confirm(message)) return;
     setBusy(true);
+    setRestoringId(record.id);
     try {
       await apiPost(`/superadmin/backups/${record.id}/restore`);
       onNotify("Backup restored successfully");
@@ -891,6 +903,7 @@ function BackupsPage({ onNotify }) {
       onNotify(errText(err), "error");
     } finally {
       setBusy(false);
+      setRestoringId("");
     }
   }
 
@@ -898,51 +911,92 @@ function BackupsPage({ onNotify }) {
     <>
       <Heading eyebrow="PLATFORM TOOLS" title="Backups" subtitle="Create, download and restore platform or per-school backups." actions={<button className="button secondary" onClick={backups.reload}><FiRefreshCw /> Refresh</button>} />
       {backups.error && <div className="admin-notice error">{backups.error}</div>}
-      <section className="panel">
-        <div className="panel-title"><div><h3>Create a backup</h3><p>A platform backup uses pg_dump (full database). A school backup exports only that school's records as JSON.</p></div></div>
-        <div className="form-grid backup-controls">
-          <label className="admin-field">Backup scope
-            <select value={scope} onChange={(event) => setScope(event.target.value)}>
-              <option value="platform">Entire platform (PostgreSQL pg_dump)</option>
-              <option value="school">One school (JSON)</option>
-            </select>
-          </label>
-          {scope === "school" && (
-            <label className="admin-field">School
+      <div className="stat-grid backup-stats">
+        <div className="stat-card"><span>Total backups</span><strong>{list.length}</strong><small>{list.length ? "Saved on the server" : "No backups yet"}</small></div>
+        <div className="stat-card"><span>Platform backups</span><strong>{platformCount}</strong><small>Full database dumps</small></div>
+        <div className="stat-card"><span>School backups</span><strong>{schoolCount}</strong><small>Single-school JSON exports</small></div>
+        <div className="stat-card"><span>Total size</span><strong>{sizeText(totalBytes)}</strong><small>Space used by all backup files</small></div>
+      </div>
+      <section className="panel backup-create">
+        <div className="panel-title">
+          <div>
+            <h3>Create a backup</h3>
+            <p>Pick a scope, then create the backup. Platform backups use pg_dump. School backups export JSON records for one school only.</p>
+          </div>
+        </div>
+        <div className="backup-scope-grid" role="radiogroup" aria-label="Backup scope">
+          <button type="button" role="radio" aria-checked={scope === "platform"} className={`backup-scope${scope === "platform" ? " selected" : ""}`} onClick={() => setScope("platform")}>
+            <span className="backup-scope-icon"><FiDatabase aria-hidden="true" /></span>
+            <span className="backup-scope-copy">
+              <strong>Entire platform</strong>
+              <small>Full PostgreSQL database dump. Includes all schools, users, payments and invoices.</small>
+            </span>
+            <span className="backup-scope-check" aria-hidden="true" />
+          </button>
+          <button type="button" role="radio" aria-checked={scope === "school"} className={`backup-scope${scope === "school" ? " selected" : ""}`} onClick={() => setScope("school")}>
+            <span className="backup-scope-icon"><FiArchive aria-hidden="true" /></span>
+            <span className="backup-scope-copy">
+              <strong>One school</strong>
+              <small>JSON export of one school's records only. Smaller and faster to create.</small>
+            </span>
+            <span className="backup-scope-check" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="backup-create-footer">
+          {scope === "school" ? (
+            <label className="admin-field backup-school-field">School
               <select value={schoolId} onChange={(event) => setSchoolId(event.target.value)}>
                 <option value="">Choose a school</option>
                 {schoolList.map((school) => <option key={school.id} value={school.id}>{school.name} ({school.code})</option>)}
               </select>
             </label>
+          ) : (
+            <p className="backup-hint">This creates one full dump file for the whole platform.</p>
           )}
+          <button className="button primary" onClick={create} disabled={!canCreate}>
+            <FiUploadCloud /> {busy ? (restoringId ? "Restoring backup..." : "Creating backup...") : "Create backup"}
+          </button>
         </div>
-        <button className="button primary" onClick={create} disabled={busy}><FiUploadCloud /> {busy ? "Creating backup..." : "Create backup"}</button>
       </section>
       {backups.loading ? <div className="admin-loading">Loading backups...</div> : (
-        <div className="table-panel" style={{ marginTop: 18 }}>
+        <section className="panel backup-history">
+          <div className="panel-title">
+            <div>
+              <h3>Backup history</h3>
+              <p>{list.length} saved backup{list.length === 1 ? "" : "s"}. Newest backups appear first.</p>
+            </div>
+          </div>
           <div className="table-scroll">
-            <table className="data-table">
+            <table className="data-table backup-table">
               <thead><tr><th>Created</th><th>Scope</th><th>School</th><th>File</th><th>Size</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 {list.map((record) => (
                   <tr key={record.id}>
-                    <td>{String(record.createdAt || "").replace("T", " ").slice(0, 19)}</td>
-                    <td><strong>{record.scope}</strong></td>
+                    <td className="backup-date">{stamp(record.createdAt)}</td>
+                    <td><span className={`backup-badge ${record.scope}`}>{record.scope === "platform" ? "Platform" : "School"}</span></td>
                     <td>{record.schoolName || "Entire platform"}</td>
-                    <td>{record.filename}</td>
-                    <td>{Math.max(1, Math.round((record.sizeBytes || 0) / 1024))} KB</td>
+                    <td><span className="backup-file" title={record.filename}>{record.filename}</span></td>
+                    <td>{sizeText(record.sizeBytes)}</td>
                     <td><span className={`status ${record.status === "completed" ? "active" : "pending"}`}><i />{record.status}</span>{record.error && <small>{record.error}</small>}</td>
-                    <td className="row-actions">
-                      <button className="button secondary small" onClick={() => download(record)}><FiDownload /> Download</button>
-                      {record.status === "completed" && <button className="button secondary small" onClick={() => restore(record)}>Restore</button>}
+                    <td>
+                      <div className="row-actions">
+                        <button className="button secondary small" onClick={() => download(record)}><FiDownload /> Download</button>
+                        {record.status === "completed" && (
+                          <button className="button secondary small" disabled={busy} onClick={() => restore(record)}>
+                            {restoringId === record.id ? "Restoring..." : "Restore"}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
-                {!list.length && <tr><td colSpan={7}>No backups yet.</td></tr>}
+                {!list.length && (
+                  <tr><td colSpan={7}><div className="backup-empty">No backups yet. Create the first backup above.</div></td></tr>
+                )}
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       )}
     </>
   );
