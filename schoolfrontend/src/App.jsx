@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   FiArrowRight, FiAward, FiBell, FiBookOpen, FiCheck, FiCreditCard, FiDatabase,
   FiDollarSign, FiFileText, FiGrid, FiLayers, FiMenu, FiMoreHorizontal,
@@ -13,11 +13,18 @@ import {
   apiPost,
   apiPut,
 } from "./api";
-import AdminWorkspace from "./AdminWorkspace";
-import AdminSetupWizard from "./AdminSetupWizard";
-import SuperAdminWorkspace from "./SuperAdminWorkspace";
-import { TeacherDashboard as LiveTeacherDashboard, TeacherClasses as LiveTeacherClasses, TeacherStudents as LiveTeacherStudents, Gradebook as LiveGradebook } from "./TeacherWorkspace";
-import { StudentDashboard, StudentResults, StudentPortalFees, StudentProfile } from "./StudentWorkspace";
+// Workspaces load on demand so the login screen stays small and fast.
+const AdminWorkspace = lazy(() => import("./AdminWorkspace"));
+const AdminSetupWizard = lazy(() => import("./AdminSetupWizard"));
+const SuperAdminWorkspace = lazy(() => import("./SuperAdminWorkspace"));
+const LiveTeacherDashboard = lazy(() => import("./TeacherWorkspace").then((module) => ({ default: module.TeacherDashboard })));
+const LiveTeacherClasses = lazy(() => import("./TeacherWorkspace").then((module) => ({ default: module.TeacherClasses })));
+const LiveTeacherStudents = lazy(() => import("./TeacherWorkspace").then((module) => ({ default: module.TeacherStudents })));
+const LiveGradebook = lazy(() => import("./TeacherWorkspace").then((module) => ({ default: module.Gradebook })));
+const StudentDashboard = lazy(() => import("./StudentWorkspace").then((module) => ({ default: module.StudentDashboard })));
+const StudentResults = lazy(() => import("./StudentWorkspace").then((module) => ({ default: module.StudentResults })));
+const StudentPortalFees = lazy(() => import("./StudentWorkspace").then((module) => ({ default: module.StudentPortalFees })));
+const StudentProfile = lazy(() => import("./StudentWorkspace").then((module) => ({ default: module.StudentProfile })));
 
 const ROLES = ["admin", "teacher", "student", "superadmin"];
 
@@ -378,6 +385,7 @@ function App() {
         </header>
 
         <div className="content">
+          <Suspense fallback={<div className="admin-loading">Loading workspace...</div>}>
           {adminNeedsSetup && (
             <AdminSetupWizard
               onNotify={notify}
@@ -409,6 +417,7 @@ function App() {
           {role === "student" && page === "My fees" && <StudentPortalFees onNotify={notify} />}
           {role === "student" && page === "My profile" && <StudentProfile onNotify={notify} />}
           {role === "superadmin" && <SuperAdminWorkspace page={page} onNotify={notify} onNavigate={setPage} />}
+          </Suspense>
           <footer className="footer">
             <span>&copy; {new Date().getFullYear()} {school.name}</span>
             <nav aria-label="Footer links">

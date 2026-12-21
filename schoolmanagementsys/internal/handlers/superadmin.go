@@ -131,13 +131,23 @@ func (h *Apiconfig) SuperadminListSchools(w http.ResponseWriter, r *http.Request
 		SELECT s.id, s.name, s.code, s.level, s.location, s.contact, s.status,
 		       s.plan_id, COALESCE(p.name, ''), COALESCE(p.price::text, '0'),
 		       s.subscription_status, s.subscription_expires_at, s.setup_completed, s.created_at,
-		       (SELECT COUNT(*) FROM students st WHERE st.school_id=s.id),
-		       (SELECT COUNT(*) FROM teachers t WHERE t.school_id=s.id),
-		       (SELECT COUNT(*) FROM users u WHERE u.school_id=s.id AND u.role='admin'),
-		       COALESCE((SELECT SUM(GREATEST(i.amount - COALESCE(
-		           (SELECT SUM(pp.amount) FROM platform_payments pp WHERE pp.invoice_id=i.id AND pp.status='completed'), 0), 0))
-		         FROM platform_invoices i WHERE i.school_id=s.id AND i.status='pending'), 0)::text
-		FROM schools s LEFT JOIN subscription_plans p ON p.id=s.plan_id
+		       COALESCE(sc.total, 0), COALESCE(tc.total, 0), COALESCE(ac.total, 0),
+		       COALESCE(inv.outstanding, 0)::text
+		FROM schools s
+		LEFT JOIN subscription_plans p ON p.id=s.plan_id
+		LEFT JOIN (SELECT school_id, COUNT(*) total FROM students GROUP BY school_id) sc ON sc.school_id=s.id
+		LEFT JOIN (SELECT school_id, COUNT(*) total FROM teachers GROUP BY school_id) tc ON tc.school_id=s.id
+		LEFT JOIN (SELECT school_id, COUNT(*) total FROM users WHERE role='admin' GROUP BY school_id) ac ON ac.school_id=s.id
+		LEFT JOIN (
+		    SELECT i.school_id, SUM(GREATEST(i.amount - COALESCE(pp.paid, 0), 0)) outstanding
+		    FROM platform_invoices i
+		    LEFT JOIN (
+		        SELECT invoice_id, SUM(amount) paid FROM platform_payments
+		        WHERE status='completed' AND invoice_id IS NOT NULL GROUP BY invoice_id
+		    ) pp ON pp.invoice_id=i.id
+		    WHERE i.status='pending'
+		    GROUP BY i.school_id
+		) inv ON inv.school_id=s.id
 		ORDER BY s.created_at DESC`)
 	if err != nil {
 		http.Error(w, "could not load schools", http.StatusInternalServerError)
@@ -771,11 +781,15 @@ func (h *Apiconfig) SuperadminListInvoices(w http.ResponseWriter, r *http.Reques
 	filterSchool := strings.TrimSpace(r.URL.Query().Get("schoolId"))
 	query := `
 		SELECT i.id, i.school_id, s.name, COALESCE(p.name, ''), i.description, i.amount::text, i.due_date, i.status, i.created_at,
-		       COALESCE((SELECT SUM(pp.amount) FROM platform_payments pp WHERE pp.invoice_id=i.id AND pp.status='completed'),0)::text,
-		       (i.amount - COALESCE((SELECT SUM(pp.amount) FROM platform_payments pp WHERE pp.invoice_id=i.id AND pp.status='completed'),0))::text
+		       COALESCE(paid.total, 0)::text,
+		       (i.amount - COALESCE(paid.total, 0))::text
 		FROM platform_invoices i
 		JOIN schools s ON s.id=i.school_id
 		LEFT JOIN subscription_plans p ON p.id=i.plan_id
+		LEFT JOIN (
+		    SELECT invoice_id, SUM(amount) total FROM platform_payments
+		    WHERE status='completed' AND invoice_id IS NOT NULL GROUP BY invoice_id
+		) paid ON paid.invoice_id=i.id
 		WHERE ($1 = '' OR i.school_id::text = $1)
 		ORDER BY i.created_at DESC`
 	rows, err := h.DBConn.QueryContext(r.Context(), query, filterSchool)
@@ -1080,11 +1094,24 @@ func (h *Apiconfig) SuperadminRevenue(w http.ResponseWriter, r *http.Request) {
 	monthlyRows.Close()
 	schoolRows, err := h.DBConn.QueryContext(r.Context(), `
 		SELECT s.id, s.name, s.code,
-		       COALESCE((SELECT SUM(amount) FROM platform_payments pp WHERE pp.school_id=s.id AND pp.status='completed'),0)::text,
-		       COALESCE((SELECT SUM(GREATEST(i.amount - COALESCE(
-		           (SELECT SUM(pp.amount) FROM platform_payments pp WHERE pp.invoice_id=i.id AND pp.status='completed'), 0), 0))
-		         FROM platform_invoices i WHERE i.school_id=s.id AND i.status='pending'), 0)::text
-		FROM schools s ORDER BY s.name`)
+		       COALESCE(col.total, 0)::text,
+		       COALESCE(out.outstanding, 0)::text
+		FROM schools s
+		LEFT JOIN (
+		    SELECT school_id, SUM(amount) total FROM platform_payments
+		    WHERE status='completed' GROUP BY school_id
+		) col ON col.school_id=s.id
+		LEFT JOIN (
+		    SELECT i.school_id, SUM(GREATEST(i.amount - COALESCE(pp.paid, 0), 0)) outstanding
+		    FROM platform_invoices i
+		    LEFT JOIN (
+		        SELECT invoice_id, SUM(amount) paid FROM platform_payments
+		        WHERE status='completed' AND invoice_id IS NOT NULL GROUP BY invoice_id
+		    ) pp ON pp.invoice_id=i.id
+		    WHERE i.status='pending'
+		    GROUP BY i.school_id
+		) out ON out.school_id=s.id
+		ORDER BY s.name`)
 	if err != nil {
 		http.Error(w, "could not load school revenue", http.StatusInternalServerError)
 		return

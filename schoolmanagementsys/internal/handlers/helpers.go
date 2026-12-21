@@ -1,19 +1,27 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/IbrahimBulle/schoolmanagement/internal/auth"
 	"github.com/IbrahimBulle/schoolmanagement/internal/database"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
+
+var jsonBufferPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+}
 
 type Apiconfig struct {
 	DB           database.Queries
@@ -22,14 +30,25 @@ type Apiconfig struct {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
+	writeJSONStatus(w, http.StatusOK, v)
 }
 
 func writeJSONStatus(w http.ResponseWriter, status int, v any) {
+	buf := jsonBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 1<<20 {
+			jsonBufferPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
+		http.Error(w, "could not encode response", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -48,8 +67,8 @@ func userID(r *http.Request) uuid.UUID {
 	return auth.UserID(r)
 }
 
-// audit records an important action. Audit failures are logged but never block
-// the user's request.
+// audit records an important action. The insert runs in the background so it
+// never adds latency to the user's request. Audit failures are only logged.
 func (h *Apiconfig) audit(r *http.Request, school uuid.UUID, action, entityType, entityID string, details any) {
 	var detailsJSON []byte
 	if details != nil {
@@ -68,13 +87,19 @@ func (h *Apiconfig) audit(r *http.Request, school uuid.UUID, action, entityType,
 	if uid := userID(r); uid != uuid.Nil {
 		userArg = uid
 	}
-	_, err := h.DBConn.ExecContext(r.Context(),
-		`INSERT INTO audit_logs(school_id,user_id,actor_role,action,entity_type,entity_id,details,ip)
-		 VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
-		schoolArg, userArg, auth.Role(r), action, entityType, entityID, string(detailsJSON), auth.ClientIP(r))
-	if err != nil {
-		log.Printf("audit log failed: %s: %v", action, err)
-	}
+	role := auth.Role(r)
+	ip := auth.ClientIP(r)
+	payload := string(detailsJSON)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if _, err := h.DBConn.ExecContext(ctx,
+			`INSERT INTO audit_logs(school_id,user_id,actor_role,action,entity_type,entity_id,details,ip)
+			 VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
+			schoolArg, userArg, role, action, entityType, entityID, payload, ip); err != nil {
+			log.Printf("audit log failed: %s: %v", action, err)
+		}
+	}()
 }
 
 func (h *Apiconfig) auditSystem(ctx context.Context, school uuid.UUID, userID uuid.UUID, role, action, entityType, entityID string, details any) {

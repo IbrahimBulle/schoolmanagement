@@ -213,16 +213,21 @@ func (h *Apiconfig) GetStudentsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.TrimSpace(r.URL.Query().Get("search"))
 	pattern := "%" + search + "%"
-	var total int
-	if err := h.DBConn.QueryRowContext(r.Context(), `
+	countQuery := `
 		SELECT COUNT(*)
 		FROM students s
 		JOIN users u ON u.id = s.user_id
 		LEFT JOIN classes c ON c.id = s.class_id
-		WHERE s.school_id = $3
-		  AND ($1 = '' OR u.name ILIKE $2 OR s.admission_number ILIKE $2 OR c.name ILIKE $2)`,
-		search, pattern, school,
-	).Scan(&total); err != nil {
+		WHERE s.school_id = $1`
+	countArgs := []any{school}
+	searchClause := ""
+	if search != "" {
+		searchClause = ` AND (u.name ILIKE $2 OR s.admission_number ILIKE $2 OR c.name ILIKE $2)`
+		countQuery += searchClause
+		countArgs = append(countArgs, pattern)
+	}
+	var total int
+	if err := h.DBConn.QueryRowContext(r.Context(), countQuery, countArgs...).Scan(&total); err != nil {
 		http.Error(w, "could not count students", http.StatusInternalServerError)
 		return
 	}
@@ -242,18 +247,20 @@ func (h *Apiconfig) GetStudentsPage(w http.ResponseWriter, r *http.Request) {
 		Status            string     `json:"status"`
 	}
 	offset := (page - 1) * pageSize
-	rows, err := h.DBConn.QueryContext(r.Context(), `
+	listQuery := `
 		SELECT s.id, u.name, s.class_id, COALESCE(c.name, ''),
 		       s.admission_number, s.parent_phone_number, s.status
 		FROM students s
 		JOIN users u ON u.id = s.user_id
 		LEFT JOIN classes c ON c.id = s.class_id
-		WHERE s.school_id = $5
-		  AND ($1 = '' OR u.name ILIKE $2 OR s.admission_number ILIKE $2 OR c.name ILIKE $2)
-		ORDER BY s.created_at DESC, s.id
-		LIMIT $3 OFFSET $4`,
-		search, pattern, pageSize, offset, school,
-	)
+		WHERE s.school_id = $1`
+	listArgs := []any{school, pageSize, offset}
+	if search != "" {
+		listQuery += ` AND (u.name ILIKE $4 OR s.admission_number ILIKE $4 OR c.name ILIKE $4)`
+		listArgs = append(listArgs, pattern)
+	}
+	listQuery += ` ORDER BY s.created_at DESC, s.id LIMIT $2 OFFSET $3`
+	rows, err := h.DBConn.QueryContext(r.Context(), listQuery, listArgs...)
 	if err != nil {
 		http.Error(w, "could not load students", http.StatusInternalServerError)
 		return

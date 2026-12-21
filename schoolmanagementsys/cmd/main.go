@@ -291,7 +291,7 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
-	handler := auth.SecurityHeaders(auth.CORS(mux))
+	handler := auth.SecurityHeaders(auth.CORS(auth.Gzip(mux)))
 
 	log.Printf("server listening on :%s", port)
 	server := &http.Server{
@@ -301,6 +301,7 @@ func main() {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      10 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
 	}
 	serverErrors := make(chan error, 1)
 	go func() { serverErrors <- server.ListenAndServe() }()
