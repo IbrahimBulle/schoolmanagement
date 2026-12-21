@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiGet, apiPost, apiPut, apiDelete } from "./api";
+import { formatKenyaDate } from "./time";
 
 const get = (row, ...keys) => {
   for (const key of keys) {
@@ -576,10 +577,7 @@ export default function FeeManagement({ onNotify }) {
                       </span>
                       <span>{get(payment, "status", "Status")}</span>
                       <small>
-                        {String(get(payment, "createdAt", "CreatedAt")).slice(
-                          0,
-                          10,
-                        )}
+                        {formatKenyaDate(get(payment, "createdAt", "CreatedAt"))}
                       </small>
                     </div>
                   ))}

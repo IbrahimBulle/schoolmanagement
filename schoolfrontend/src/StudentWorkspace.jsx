@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { FiBookOpen, FiShield, FiStar, FiX } from "react-icons/fi";
 import { apiGet, apiPost, apiPut } from "./api";
 import { printBrandedReport } from "./brandedReport";
+import { formatKenyaDate } from "./time";
 import { FeeSkeleton } from "./Skeleton";
 
 const get = (row, ...keys) => {
@@ -621,7 +622,7 @@ export function StudentPortalFees({ onNotify }) {
                     <span className={`status ${status.toLowerCase() === "completed" ? "active" : "pending"}`}>
                       <i />{status}
                     </span>
-                    <small>{String(get(payment, "createdAt", "CreatedAt") || "").slice(0, 10)}</small>
+                    <small>{formatKenyaDate(get(payment, "createdAt", "CreatedAt"))}</small>
                   </div>
                 );
               })}

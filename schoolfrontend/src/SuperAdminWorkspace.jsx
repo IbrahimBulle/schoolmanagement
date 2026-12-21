@@ -3,9 +3,10 @@ import {
   FiArchive, FiDatabase, FiDownload, FiPlus, FiRefreshCw, FiTrash2, FiUploadCloud, FiX,
 } from "react-icons/fi";
 import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "./api";
+import { formatKenyaDate, formatKenyaDateTime } from "./time";
 
 const money = (value) => `KES ${Number(value || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const dateOnly = (value) => (value ? String(value).slice(0, 10) : "—");
+const dateOnly = (value) => (value ? formatKenyaDate(value) : "—");
 const errText = (error) => error?.message || "Something went wrong.";
 
 function Heading({ eyebrow, title, subtitle, actions }) {
@@ -736,7 +737,7 @@ function ActivityPage() {
             <tbody>
               {list.map((row) => (
                 <tr key={row.id}>
-                  <td>{String(row.createdAt || "").replace("T", " ").slice(0, 19)}</td>
+                  <td>{formatKenyaDateTime(row.createdAt)}</td>
                   <td>{row.schoolName || "Platform"}</td>
                   <td>{row.userName || "System"}</td>
                   <td>{row.actorRole}</td>
@@ -859,7 +860,7 @@ function BackupsPage({ onNotify }) {
     if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
     return `${Math.max(1, Math.round(value / 1024))} KB`;
   };
-  const stamp = (value) => String(value || "").replace("T", " ").slice(0, 19) || "—";
+  const stamp = (value) => formatKenyaDateTime(value);
   const canCreate = !busy && (scope === "platform" || Boolean(schoolId));
 
   async function create() {

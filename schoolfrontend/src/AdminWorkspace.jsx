@@ -4,6 +4,7 @@ import { FiBookOpen, FiCheck, FiClock, FiDownload, FiPlus, FiTrash2, FiUploadClo
 import FeeManagement from "./FeeManagement";
 import { PlatformBillingPage, SchoolSettingsPage, UsersPage } from "./AdminManagementPages";
 import { printBrandedReport } from "./brandedReport";
+import { formatKenyaDate, formatKenyaDateTime } from "./time";
 
 const read = (row, ...keys) => {
   for (const key of keys) {
@@ -804,7 +805,7 @@ function RecentPayments() {
             <tbody>
               {payments.map((payment) => (
                 <tr key={idOf(payment)}>
-                  <td>{new Date(read(payment, "createdAt", "CreatedAt")).toLocaleString("en-KE")}</td>
+                  <td>{formatKenyaDateTime(read(payment, "createdAt", "CreatedAt"))}</td>
                   <td>{read(payment, "studentName", "StudentName")}</td>
                   <td>{read(payment, "admissionNumber", "AdmissionNumber")}</td>
                   <td>{read(payment, "method", "Method")}</td>
@@ -1348,7 +1349,7 @@ function ClassesPage({
                 <span>
                   <strong>{read(item, "name", "Name")}</strong>
                   <small>
-                    Created {dateValue(read(item, "createdAt", "CreatedAt"))}
+                    Created {formatKenyaDate(read(item, "createdAt", "CreatedAt"))}
                   </small>
                 </span>
                 <button

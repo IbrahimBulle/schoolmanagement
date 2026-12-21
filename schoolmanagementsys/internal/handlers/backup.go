@@ -17,6 +17,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// kenyaTime is East Africa Time (UTC+3), used for backup file names.
+var kenyaTime = time.FixedZone("EAT", 3*60*60)
+
 type backupTableDef struct {
 	Name string
 	Mode string // school | users_school | join_users | join_payments
@@ -101,7 +104,7 @@ func (h *Apiconfig) insertBackupRecord(ctx context.Context, scope string, school
 }
 
 func (h *Apiconfig) createPlatformBackup(ctx context.Context, createdBy uuid.UUID) (uuid.UUID, error) {
-	filename := "platform-" + time.Now().UTC().Format("20060102-150405") + ".dump"
+	filename := "platform-" + time.Now().In(kenyaTime).Format("20060102-150405") + ".dump"
 	path := filepath.Join(backupDir(), filename)
 	cmd := exec.CommandContext(ctx, pgDumpBinary(), "-Fc", "-d", os.Getenv("DBURL"), "-f", path)
 	output, err := cmd.CombinedOutput()
@@ -219,7 +222,7 @@ func (h *Apiconfig) createSchoolBackup(ctx context.Context, schoolID, createdBy 
 	if err != nil {
 		return uuid.Nil, "", err
 	}
-	filename := "school-" + code + "-" + time.Now().UTC().Format("20060102-150405") + ".json"
+	filename := "school-" + code + "-" + time.Now().In(kenyaTime).Format("20060102-150405") + ".json"
 	path := filepath.Join(backupDir(), filename)
 	encoded, err := json.Marshal(data)
 	if err != nil {
@@ -400,7 +403,7 @@ func (h *Apiconfig) restoreSchoolBackup(ctx context.Context, data schoolBackup, 
 			(SELECT last_value FROM admission_number_seq),
 			COALESCE((SELECT MAX(NULLIF(regexp_replace(admission_number, '^.*-', ''), '')::bigint) FROM students), 1)
 		), true)`)
-	if _, err := h.insertBackupRecord(ctx, "school", schoolID, "restore-"+time.Now().UTC().Format("20060102-150405"), 0, "completed", "", createdBy); err != nil {
+	if _, err := h.insertBackupRecord(ctx, "school", schoolID, "restore-"+time.Now().In(kenyaTime).Format("20060102-150405"), 0, "completed", "", createdBy); err != nil {
 		log.Printf("record school restore: %v", err)
 	}
 	return nil

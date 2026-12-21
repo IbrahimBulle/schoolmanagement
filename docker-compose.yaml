@@ -28,10 +28,13 @@ services:
       - max_wal_size=1GB
       - -c
       - min_wal_size=256MB
+      - -c
+      - timezone=Africa/Nairobi
     environment:
       POSTGRES_USER: appuser
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       POSTGRES_DB: schooldb
+      TZ: Africa/Nairobi
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -47,6 +50,7 @@ services:
     container_name: school_backend
     restart: unless-stopped
     environment:
+      TZ: Africa/Nairobi
       PORT: "8080"
       DBURL: postgres://appuser:${DB_PASSWORD}@db:5432/schooldb?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (32+ chars) in .env}

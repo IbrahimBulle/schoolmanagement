@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { FiPlus, FiUserPlus } from "react-icons/fi";
 import { apiGet, apiPost, apiPut } from "./api";
 import SchoolSetup from "./SchoolSetup";
+import { formatKenyaDate } from "./time";
 
 const get = (row, ...keys) => {
   for (const key of keys) {
@@ -484,7 +485,7 @@ export function PlatformBillingPage({ onNotify }) {
               <tbody>
                 {invoices.map((invoice) => (
                   <tr key={invoice.id}>
-                    <td><strong>{invoice.description}</strong><small>{String(invoice.createdAt || "").slice(0, 10)}</small></td>
+                    <td><strong>{invoice.description}</strong><small>{formatKenyaDate(invoice.createdAt)}</small></td>
                     <td>{invoice.planName || "—"}</td>
                     <td>KES {Number(invoice.amount || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
                     <td>KES {Number(invoice.amountPaid || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
