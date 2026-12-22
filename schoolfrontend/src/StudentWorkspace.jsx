@@ -506,6 +506,7 @@ export function StudentPortalFees({ onNotify }) {
   }
 
   const totalDue = accounts.reduce((sum, row) => sum + Number(get(row, "amountDue", "AmountDue", "amount", "Amount") || 0), 0);
+  const totalDiscount = accounts.reduce((sum, row) => sum + Number(get(row, "discountAmount", "DiscountAmount", "discount_amount") || 0), 0);
   const totalPaid = accounts.reduce((sum, row) => sum + Number(get(row, "amountPaid", "AmountPaid", "amount_paid") || 0), 0);
   const totalBalance = accounts.reduce((sum, row) => sum + Number(get(row, "balance", "Balance") || 0), 0);
   const visiblePayments = payments.filter((payment) => {
@@ -515,7 +516,8 @@ export function StudentPortalFees({ onNotify }) {
     const created = new Date(get(payment, "createdAt", "CreatedAt")).getTime();
     return Number.isFinite(created) && Date.now() - created < 60 * 60 * 1000;
   });
-  const progress = totalDue > 0 ? Math.min(100, Math.round((totalPaid / totalDue) * 100)) : 0;
+  const netDue = Math.max(0, totalDue - totalDiscount);
+  const progress = netDue > 0 ? Math.min(100, Math.round((totalPaid / netDue) * 100)) : 0;
 
   if (portal.loading) return <div className="admin-loading">Loading fee account...</div>;
 
@@ -558,7 +560,7 @@ export function StudentPortalFees({ onNotify }) {
             <div className="fee-progress">
               <div><span>Fees paid</span><b>{progress}%</b></div>
               <div className="mini-progress"><span style={{ width: `${progress}%` }} /></div>
-              <small>{money(totalPaid)} of {money(totalDue)}</small>
+              <small>{money(totalPaid)} of {money(netDue)}</small>
             </div>
           </div>
           <section className="panel invoice-section">
@@ -584,6 +586,11 @@ export function StudentPortalFees({ onNotify }) {
                     </div>
                     <div className="invoice-summary">
                       <span>Paid {money(get(account, "amountPaid", "AmountPaid", "amount_paid") || 0)}</span>
+                      {Number(get(account, "discountAmount", "DiscountAmount", "discount_amount") || 0) > 0 && (
+                        <span title={get(account, "discountReason", "DiscountReason", "discount_reason") || undefined}>
+                          Discount {money(get(account, "discountAmount", "DiscountAmount", "discount_amount"))}
+                        </span>
+                      )}
                       <strong>Total {money(get(account, "amountDue", "AmountDue", "amount") || 0)}</strong>
                       <button
                         className="button primary small"

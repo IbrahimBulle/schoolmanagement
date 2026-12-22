@@ -165,6 +165,13 @@ export default function FeeManagement({ onNotify }) {
         onNotify(
           dialog.record ? "Template item updated" : "Template item added",
         );
+      } else if (dialog.type === "discount") {
+        await apiPut(`/student-fee-accounts/${dialog.invoiceId}/discount`, {
+          discountAmount: value("discountAmount"),
+          reason: value("reason"),
+        });
+        setDialog(null);
+        onNotify("Discount saved");
       } else if (dialog.type === "payment") {
         const method = value("method");
         const result = await apiPost("/payments/admin", {
@@ -529,9 +536,29 @@ export default function FeeManagement({ onNotify }) {
                         <span>
                           Paid {money(get(invoice, "amountPaid", "AmountPaid"))}
                         </span>
+                        {Number(get(invoice, "discountAmount", "DiscountAmount") || 0) > 0 && (
+                          <span title={get(invoice, "discountReason", "DiscountReason") || undefined}>
+                            Discount {money(get(invoice, "discountAmount", "DiscountAmount"))}
+                          </span>
+                        )}
                         <strong>
                           Balance {money(get(invoice, "balance", "Balance"))}
                         </strong>
+                        <button
+                          className="button secondary small"
+                          onClick={() =>
+                            setDialog({
+                              type: "discount",
+                              invoiceId: id(invoice),
+                              invoiceLabel: `${get(invoice, "invoiceNumber", "InvoiceNumber") || id(invoice)} · ${get(invoice, "termName", "TermName")}`,
+                              amountDue: get(invoice, "amountDue", "AmountDue"),
+                              discount: get(invoice, "discountAmount", "DiscountAmount"),
+                              reason: get(invoice, "discountReason", "DiscountReason"),
+                            })
+                          }
+                        >
+                          Give discount
+                        </button>
                         <button
                           className="button secondary small"
                           onClick={() =>
@@ -604,7 +631,7 @@ export default function FeeManagement({ onNotify }) {
               ×
             </button>
             <div className="modal-icon">
-              {dialog.type === "payment" ? "◉" : "＋"}
+              {dialog.type === "payment" ? "◉" : dialog.type === "discount" ? "−" : "＋"}
             </div>
             <h2>
               {dialog.type === "template"
@@ -615,12 +642,16 @@ export default function FeeManagement({ onNotify }) {
                   ? dialog.record
                     ? "Edit fee item"
                     : "Add template item"
-                  : "Record payment"}
+                  : dialog.type === "discount"
+                    ? "Give discount"
+                    : "Record payment"}
             </h2>
             <p>
               {dialog.type === "payment"
                 ? "Record the payment against this issued invoice."
-                : "Template changes apply to future invoices only."}
+                : dialog.type === "discount"
+                  ? "The discount is removed from the student balance for this invoice."
+                  : "Template changes apply to future invoices only."}
             </p>
             {dialog.type === "template" && (
               <>
@@ -687,6 +718,42 @@ export default function FeeManagement({ onNotify }) {
                     step="0.01"
                     required
                     defaultValue={dialog.record?.amount || ""}
+                  />
+                </label>
+              </>
+            )}
+            {dialog.type === "discount" && (
+              <>
+                <label className="admin-field">
+                  Invoice
+                  <input id="fee-discount-invoice" name="invoiceDisplay" value={dialog.invoiceLabel || dialog.invoiceId} readOnly />
+                  <input type="hidden" name="accountId" value={dialog.invoiceId} />
+                </label>
+                <label className="admin-field">
+                  Amount due before discount
+                  <input name="amountDueDisplay" value={money(dialog.amountDue)} readOnly />
+                </label>
+                <label className="admin-field">
+                  Discount amount (KES)
+                  <input
+                    name="discountAmount"
+                    type="number"
+                    min="0"
+                    max={dialog.amountDue}
+                    step="0.01"
+                    required
+                    defaultValue={Number(dialog.discount || 0) > 0 ? dialog.discount : ""}
+                    placeholder="0"
+                  />
+                  <small>Set to 0 to remove the discount.</small>
+                </label>
+                <label className="admin-field">
+                  Reason (optional)
+                  <input
+                    name="reason"
+                    maxLength={200}
+                    defaultValue={dialog.reason || ""}
+                    placeholder="e.g. Bursary or sibling discount"
                   />
                 </label>
               </>

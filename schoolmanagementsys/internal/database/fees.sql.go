@@ -334,6 +334,7 @@ WITH account_balances AS (
         c.name AS class_name,
         sfa.id AS account_id,
         sfa.amount_due,
+        sfa.discount_amount,
         COALESCE(
             SUM(p.amount) FILTER (
                 WHERE p.status = 'completed'
@@ -356,17 +357,18 @@ WITH account_balances AS (
         s.class_id,
         c.name,
         sfa.id,
-        sfa.amount_due
+        sfa.amount_due,
+        sfa.discount_amount
 )
 SELECT
     student_id AS id,
     student_name,
     admission_number,
     class_name,
-    COALESCE(SUM(amount_due), 0)::numeric AS total_fees,
+    COALESCE(SUM(amount_due - discount_amount), 0)::numeric AS total_fees,
     COALESCE(SUM(amount_paid), 0)::numeric AS amount_paid,
     (
-        COALESCE(SUM(amount_due), 0) -
+        COALESCE(SUM(amount_due - discount_amount), 0) -
         COALESCE(SUM(amount_paid), 0)
     )::numeric AS outstanding_balance
 FROM account_balances
@@ -650,6 +652,8 @@ SELECT
     sfa.student_id,
     sfa.fee_structure_id,
     sfa.amount_due,
+    sfa.discount_amount,
+    sfa.discount_reason,
 
     COALESCE(
         SUM(
@@ -663,7 +667,7 @@ SELECT
     )::numeric AS amount_paid,
 
     (
-        sfa.amount_due -
+        sfa.amount_due - sfa.discount_amount -
         COALESCE(
             SUM(
                 CASE
@@ -688,7 +692,9 @@ GROUP BY
     sfa.id,
     sfa.student_id,
     sfa.fee_structure_id,
-    sfa.amount_due
+    sfa.amount_due,
+    sfa.discount_amount,
+    sfa.discount_reason
 
 ORDER BY sfa.created_at DESC
 `
@@ -703,6 +709,8 @@ type GetStudentFeeSummaryRow struct {
 	StudentID      uuid.UUID
 	FeeStructureID uuid.UUID
 	AmountDue      string
+	DiscountAmount string
+	DiscountReason string
 	AmountPaid     string
 	Balance        string
 }
@@ -724,6 +732,8 @@ func (q *Queries) GetStudentFeeSummary(ctx context.Context, arg GetStudentFeeSum
 			&i.StudentID,
 			&i.FeeStructureID,
 			&i.AmountDue,
+			&i.DiscountAmount,
+			&i.DiscountReason,
 			&i.AmountPaid,
 			&i.Balance,
 		); err != nil {
@@ -742,7 +752,7 @@ func (q *Queries) GetStudentFeeSummary(ctx context.Context, arg GetStudentFeeSum
 
 const getStudentFees = `-- name: GetStudentFees :many
 SELECT
-    sfa.id, sfa.student_id, sfa.fee_structure_id, sfa.amount_due, sfa.created_at, sfa.school_id,
+    sfa.id, sfa.student_id, sfa.fee_structure_id, sfa.amount_due, sfa.discount_amount, sfa.discount_reason, sfa.created_at, sfa.school_id,
     fs.name AS fee_structure_name,
     fs.class_id,
     fs.term_id
@@ -764,6 +774,8 @@ type GetStudentFeesRow struct {
 	StudentID        uuid.UUID
 	FeeStructureID   uuid.UUID
 	AmountDue        string
+	DiscountAmount   string
+	DiscountReason   string
 	CreatedAt        time.Time
 	SchoolID         uuid.UUID
 	FeeStructureName string
@@ -785,6 +797,8 @@ func (q *Queries) GetStudentFees(ctx context.Context, arg GetStudentFeesParams) 
 			&i.StudentID,
 			&i.FeeStructureID,
 			&i.AmountDue,
+			&i.DiscountAmount,
+			&i.DiscountReason,
 			&i.CreatedAt,
 			&i.SchoolID,
 			&i.FeeStructureName,

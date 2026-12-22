@@ -206,6 +206,7 @@ func main() {
 	mux.Handle("POST /student-fee-accounts/bulk", admin(apicfg.CreateStudentFeeAccountsBulk))
 	mux.Handle("GET /student-fee-accounts/{id}", admin(apicfg.GetStudentFeeAccount))
 	mux.Handle("PUT /student-fee-accounts/{id}", admin(apicfg.UpdateStudentFeeAccount))
+	mux.Handle("PUT /student-fee-accounts/{id}/discount", admin(apicfg.SetStudentFeeAccountDiscount))
 	mux.Handle("GET /students/{id}/fees", admin(apicfg.GetStudentFees))
 	mux.Handle("GET /students/{id}/fees/summary", admin(apicfg.GetStudentFeeSummary))
 	mux.Handle("GET /students/{id}/payments", admin(apicfg.GetStudentPayments))

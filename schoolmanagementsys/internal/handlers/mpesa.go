@@ -305,7 +305,7 @@ func (h *Apiconfig) startMPesaPayment(ctx context.Context, schoolID, accountID u
 		return nil, http.StatusBadRequest, err
 	}
 	var balanceText string
-	err = h.DBConn.QueryRowContext(ctx, `SELECT (sfa.amount_due-COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'),0))::text FROM student_fee_accounts sfa LEFT JOIN payments p ON p.student_fee_account_id=sfa.id WHERE sfa.id=$1 AND sfa.school_id=$2 GROUP BY sfa.id`, accountID, schoolID).Scan(&balanceText)
+	err = h.DBConn.QueryRowContext(ctx, `SELECT (sfa.amount_due-sfa.discount_amount-COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'),0))::text FROM student_fee_accounts sfa LEFT JOIN payments p ON p.student_fee_account_id=sfa.id WHERE sfa.id=$1 AND sfa.school_id=$2 GROUP BY sfa.id`, accountID, schoolID).Scan(&balanceText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, http.StatusNotFound, errors.New("fee account not found")
 	}

@@ -443,21 +443,24 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type invoice struct {
-		ID      uuid.UUID
-		Number  string
-		Term    string
-		Class   string
-		Due     string
-		Paid    string
-		Balance string
-		Items   []map[string]any `json:"items"`
+		ID             uuid.UUID
+		Number         string
+		Term           string
+		Class          string
+		Due            string
+		Discount       string
+		DiscountReason string
+		Paid           string
+		Balance        string
+		Items          []map[string]any `json:"items"`
 	}
 	rows, err := h.DBConn.QueryContext(r.Context(), `
 		SELECT sfa.id,
 		       'INV-' || upper(substr(replace(sfa.id::text, '-', ''), 1, 10)),
 		       t.name || ' ' || t.year, c.name, sfa.amount_due::text,
+		       sfa.discount_amount::text, sfa.discount_reason,
 		       COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'), 0)::text,
-		       (sfa.amount_due - COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'), 0))::text
+		       (sfa.amount_due - sfa.discount_amount - COALESCE(SUM(p.amount) FILTER (WHERE p.status='completed'), 0))::text
 		FROM student_fee_accounts sfa
 		JOIN fee_structures fs ON fs.id=sfa.fee_structure_id
 		JOIN terms t ON t.id=fs.term_id
@@ -473,7 +476,7 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 	invoices := make([]invoice, 0)
 	for rows.Next() {
 		var current invoice
-		if err := rows.Scan(&current.ID, &current.Number, &current.Term, &current.Class, &current.Due, &current.Paid, &current.Balance); err != nil {
+		if err := rows.Scan(&current.ID, &current.Number, &current.Term, &current.Class, &current.Due, &current.Discount, &current.DiscountReason, &current.Paid, &current.Balance); err != nil {
 			rows.Close()
 			http.Error(w, "failed to read invoices", http.StatusInternalServerError)
 			return
@@ -529,8 +532,9 @@ func (h *Apiconfig) GetStudentInvoices(w http.ResponseWriter, r *http.Request) {
 	for _, current := range invoices {
 		out = append(out, map[string]any{
 			"id": current.ID, "invoiceNumber": current.Number, "termName": current.Term,
-			"className": current.Class, "amountDue": current.Due, "amountPaid": current.Paid,
-			"balance": current.Balance, "items": current.Items,
+			"className": current.Class, "amountDue": current.Due,
+			"discountAmount": current.Discount, "discountReason": current.DiscountReason,
+			"amountPaid": current.Paid, "balance": current.Balance, "items": current.Items,
 		})
 	}
 	writeJSON(w, out)

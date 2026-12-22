@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/IbrahimBulle/schoolmanagement/internal/database"
@@ -451,6 +453,71 @@ func (h *Apiconfig) UpdateStudentFeeAccount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, account)
+}
+
+// SetStudentFeeAccountDiscount lets a school admin give a discount to one
+// student fee account. The discount is deducted when balances are calculated.
+func (h *Apiconfig) SetStudentFeeAccountDiscount(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid fee account id", http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		DiscountAmount string `json:"discountAmount"`
+		Reason         string `json:"reason"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	discountText := strings.TrimSpace(req.DiscountAmount)
+	discount, err := strconv.ParseFloat(discountText, 64)
+	if err != nil || discount < 0 || math.IsNaN(discount) || math.IsInf(discount, 0) {
+		http.Error(w, "discount must be a valid non-negative number", http.StatusBadRequest)
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if len(reason) > 200 {
+		reason = reason[:200]
+	}
+	school := schoolID(r)
+	var studentID uuid.UUID
+	var amountDueText string
+	err = h.DBConn.QueryRowContext(r.Context(), `SELECT student_id, amount_due::text FROM student_fee_accounts WHERE id=$1 AND school_id=$2`, id, school).Scan(&studentID, &amountDueText)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "student fee account not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not load student fee account", http.StatusInternalServerError)
+		return
+	}
+	amountDue, _ := strconv.ParseFloat(amountDueText, 64)
+	if discount > amountDue {
+		http.Error(w, "discount cannot be more than the amount due", http.StatusBadRequest)
+		return
+	}
+	discountValue := strconv.FormatFloat(discount, 'f', 2, 64)
+	var updatedAmountDue, updatedDiscount, updatedReason string
+	err = h.DBConn.QueryRowContext(r.Context(), `
+		UPDATE student_fee_accounts
+		SET discount_amount=$3, discount_reason=$4
+		WHERE id=$1 AND school_id=$2
+		RETURNING amount_due::text, discount_amount::text, discount_reason`,
+		id, school, discountValue, reason).Scan(&updatedAmountDue, &updatedDiscount, &updatedReason)
+	if err != nil {
+		http.Error(w, "could not save the discount", http.StatusInternalServerError)
+		return
+	}
+	h.audit(r, school, "fee_account.discount", "student_fee_account", id.String(), map[string]any{
+		"studentId": studentID.String(), "discountAmount": updatedDiscount, "reason": updatedReason,
+	})
+	writeJSON(w, map[string]any{
+		"id": id, "studentId": studentID, "amountDue": updatedAmountDue,
+		"discountAmount": updatedDiscount, "discountReason": updatedReason,
+		"message": "Discount saved",
+	})
 }
 
 func (h *Apiconfig) CreatePayment(w http.ResponseWriter, r *http.Request) {

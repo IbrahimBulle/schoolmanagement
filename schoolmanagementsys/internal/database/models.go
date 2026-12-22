@@ -207,6 +207,8 @@ type StudentFeeAccount struct {
 	StudentID      uuid.UUID
 	FeeStructureID uuid.UUID
 	AmountDue      string
+	DiscountAmount string
+	DiscountReason string
 	CreatedAt      time.Time
 	SchoolID       uuid.UUID
 }
