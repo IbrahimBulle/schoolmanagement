@@ -130,6 +130,8 @@ func main() {
 
 	mux.Handle("GET /billing/platform-invoices", admin(apicfg.AdminListPlatformInvoices))
 	mux.Handle("POST /billing/platform-invoices/{id}/pay", admin(apicfg.AdminPayPlatformInvoice))
+	mux.Handle("POST /billing/platform-invoices/{id}/pay-paystack", admin(apicfg.AdminPayPlatformInvoicePaystack))
+	mux.Handle("POST /billing/platform-invoices/paystack/verify", admin(apicfg.AdminVerifyPaystackPayment))
 
 	mux.Handle("POST /classes", admin(apicfg.CreateClasses))
 	mux.Handle("GET /classes", admin(apicfg.GetAllClasses))
@@ -283,6 +285,8 @@ func main() {
 	mux.Handle("GET /superadmin/activity", superadmin(apicfg.SuperadminActivity))
 	mux.Handle("GET /superadmin/mpesa-settings", superadmin(apicfg.SuperadminGetMPesaSettings))
 	mux.Handle("PUT /superadmin/mpesa-settings", superadmin(apicfg.SuperadminSaveMPesaSettings))
+	mux.Handle("GET /superadmin/paystack-settings", superadmin(apicfg.SuperadminGetPaystackSettings))
+	mux.Handle("PUT /superadmin/paystack-settings", superadmin(apicfg.SuperadminSavePaystackSettings))
 	mux.Handle("GET /superadmin/backups", superadmin(apicfg.SuperadminListBackups))
 	mux.Handle("POST /superadmin/backups", superadmin(apicfg.SuperadminCreateBackup))
 	mux.Handle("GET /superadmin/backups/{id}/download", superadmin(apicfg.SuperadminDownloadBackup))

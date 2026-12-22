@@ -3,6 +3,8 @@ package handlers
 import (
 	"database/sql"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,5 +80,70 @@ func (h *Apiconfig) AdminPayPlatformInvoice(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.audit(r, school, "platform.invoice.pay.mpesa", "platform_invoice", invoiceID.String(), map[string]any{"amount": req.Amount})
+	writeJSONStatus(w, status, result)
+}
+
+// AdminPayPlatformInvoicePaystack starts a Paystack checkout so the school can
+// pay a platform subscription invoice with Paystack.
+func (h *Apiconfig) AdminPayPlatformInvoicePaystack(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
+	invoiceID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid invoice id", http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		Amount string `json:"amount"`
+		Email  string `json:"email"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	email := strings.TrimSpace(req.Email)
+	if !strings.Contains(email, "@") || strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+		http.Error(w, "enter a valid email address for the Paystack receipt", http.StatusBadRequest)
+		return
+	}
+	origin := strings.TrimRight(r.Header.Get("Origin"), "/")
+	if !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
+		origin = strings.TrimRight(os.Getenv("FRONTEND_URL"), "/")
+	}
+	if !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
+		http.Error(w, "could not find the website address for the Paystack return page", http.StatusBadRequest)
+		return
+	}
+	callbackURL := origin + "/?paystack=return"
+	result, status, err := h.startPlatformPaystackPayment(r.Context(), school, invoiceID, req.Amount, email, callbackURL)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
+	h.audit(r, school, "platform.invoice.pay.paystack", "platform_invoice", invoiceID.String(), map[string]any{"amount": req.Amount})
+	writeJSONStatus(w, status, result)
+}
+
+// AdminVerifyPaystackPayment confirms a Paystack payment after the payer
+// returns from the Paystack checkout page.
+func (h *Apiconfig) AdminVerifyPaystackPayment(w http.ResponseWriter, r *http.Request) {
+	school := schoolID(r)
+	var req struct {
+		Reference string `json:"reference"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	reference := strings.TrimSpace(req.Reference)
+	if reference == "" {
+		http.Error(w, "reference is required", http.StatusBadRequest)
+		return
+	}
+	result, status, err := h.verifyPlatformPaystackPayment(r.Context(), school, reference)
+	if err != nil {
+		http.Error(w, err.Error(), status)
+		return
+	}
+	h.audit(r, school, "platform.invoice.pay.paystack.verify", "platform_payment", reference, map[string]any{"status": "completed"})
 	writeJSONStatus(w, status, result)
 }

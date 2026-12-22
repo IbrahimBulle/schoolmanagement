@@ -442,6 +442,10 @@ export function PlatformBillingPage({ onNotify }) {
   const [paying, setPaying] = useState(null);
   const [busy, setBusy] = useState(false);
   const [payError, setPayError] = useState("");
+  const [paystackFor, setPaystackFor] = useState(null);
+  const [paystackBusy, setPaystackBusy] = useState(false);
+  const [paystackError, setPaystackError] = useState("");
+  const [returnError, setReturnError] = useState("");
   const [message, setMessage] = useState("");
 
   function load() {
@@ -452,7 +456,32 @@ export function PlatformBillingPage({ onNotify }) {
       .finally(() => setLoading(false));
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const reference = params.get("reference") || params.get("trxref");
+    if (!reference) {
+      load();
+      return;
+    }
+    setMessage("Confirming your Paystack payment...");
+    apiPost("/billing/platform-invoices/paystack/verify", { reference })
+      .then((result) => {
+        setMessage(result?.message || "Payment confirmed. Thank you.");
+        onNotify("Paystack payment confirmed.");
+      })
+      .catch((err) => {
+        setMessage("");
+        setReturnError(err.message || "Could not confirm the Paystack payment.");
+      })
+      .finally(() => {
+        params.delete("reference");
+        params.delete("trxref");
+        params.delete("paystack");
+        const query = params.toString();
+        window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+        load();
+      });
+  }, []);
 
   async function pay(event) {
     event.preventDefault();
@@ -472,10 +501,26 @@ export function PlatformBillingPage({ onNotify }) {
     }
   }
 
+  async function payPaystack(event) {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(event.currentTarget).entries());
+    setPaystackBusy(true);
+    setPaystackError("");
+    try {
+      const result = await apiPost(`/billing/platform-invoices/${paystackFor.id}/pay-paystack`, body);
+      if (!result?.authorizationUrl) throw new Error("Paystack did not return a checkout link.");
+      window.location.href = result.authorizationUrl;
+    } catch (err) {
+      setPaystackError(err.message || "Could not start the Paystack payment.");
+      setPaystackBusy(false);
+    }
+  }
+
   return (
     <>
-      <Heading eyebrow="PLATFORM BILLING" title="Platform billing" subtitle="Subscription invoices from the platform. Pay them with M-Pesa." />
+      <Heading eyebrow="PLATFORM BILLING" title="Platform billing" subtitle="Subscription invoices from the platform. Pay them with M-Pesa or Paystack." />
       {error && <div className="admin-notice error">{error}</div>}
+      {returnError && <div className="admin-notice error">{returnError}<button onClick={() => setReturnError("")}>Dismiss</button></div>}
       {message && <div className="admin-notice">{message}<button onClick={() => setMessage("")}>Dismiss</button></div>}
       {loading ? <div className="admin-loading">Loading platform invoices...</div> : (
         <div className="table-panel">
@@ -494,7 +539,10 @@ export function PlatformBillingPage({ onNotify }) {
                     <td><span className={`status ${invoice.status === "paid" ? "active" : "pending"}`}><i />{invoice.status}</span></td>
                     <td className="row-actions">
                       {invoice.status === "pending" && Number(invoice.balance) > 0 && (
-                        <button className="button primary small" onClick={() => { setPayError(""); setPaying(invoice); }}>Pay with M-Pesa</button>
+                        <>
+                          <button className="button primary small" onClick={() => { setPayError(""); setPaying(invoice); }}>Pay with M-Pesa</button>
+                          <button className="button secondary small" onClick={() => { setPaystackError(""); setPaystackFor(invoice); }}>Pay with Paystack</button>
+                        </>
                       )}
                     </td>
                   </tr>
@@ -518,6 +566,24 @@ export function PlatformBillingPage({ onNotify }) {
               <div className="modal-actions">
                 <button type="button" className="button secondary" onClick={() => setPaying(null)}>Cancel</button>
                 <button className="button primary" disabled={busy}>{busy ? "Sending prompt..." : "Send M-Pesa prompt"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {paystackFor && (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPaystackFor(null); }}>
+          <div className="modal super-modal">
+            <button type="button" className="modal-close" onClick={() => setPaystackFor(null)}>×</button>
+            <h2>Pay {paystackFor.description} with Paystack</h2>
+            <p>Balance: KES {Number(paystackFor.balance || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}. Paystack opens a secure card and mobile money checkout page. Enter the email address for your receipt.</p>
+            <form className="stack-form" onSubmit={payPaystack}>
+              <label className="admin-field">Email address *<input name="email" type="email" required placeholder="name@example.com" defaultValue="" /></label>
+              <label className="admin-field">Amount (KES) *<input name="amount" required inputMode="decimal" defaultValue={Number(paystackFor.balance || 0).toFixed(2)} /></label>
+              {paystackError && <div className="login-error">{paystackError}</div>}
+              <div className="modal-actions">
+                <button type="button" className="button secondary" onClick={() => setPaystackFor(null)}>Cancel</button>
+                <button className="button primary" disabled={paystackBusy}>{paystackBusy ? "Opening Paystack..." : "Pay with Paystack"}</button>
               </div>
             </form>
           </div>

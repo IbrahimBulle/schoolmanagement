@@ -270,10 +270,10 @@ func (h *Apiconfig) SuperadminCreateSchool(w http.ResponseWriter, r *http.Reques
 		}
 		expires = req.SubscriptionExpiresAt
 	}
-	// New trials last one week by default.
+	// New trials last one month by default.
 	started := time.Now().Format("2006-01-02")
 	if expires == nil && subStatus == "trial" {
-		expires = time.Now().AddDate(0, 0, 7).Format("2006-01-02")
+		expires = time.Now().AddDate(0, 1, 0).Format("2006-01-02")
 	}
 	adminPassword := req.AdminPassword
 	adminCreated := false
@@ -1291,6 +1291,55 @@ func (h *Apiconfig) SuperadminSaveMPesaSettings(w http.ResponseWriter, r *http.R
 	}
 	h.audit(r, uuid.Nil, "platform.mpesa.update", "platform_settings", "mpesa", map[string]any{"shortcode": strings.TrimSpace(req.Shortcode)})
 	h.SuperadminGetMPesaSettings(w, r)
+}
+
+// ---------- Platform Paystack settings ----------
+
+func (h *Apiconfig) SuperadminGetPaystackSettings(w http.ResponseWriter, r *http.Request) {
+	var publicKey, secretKey string
+	err := h.DBConn.QueryRowContext(r.Context(), `
+		SELECT paystack_public_key, paystack_secret_key FROM platform_settings WHERE id=TRUE`).Scan(&publicKey, &secretKey)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "could not load Paystack settings", http.StatusInternalServerError)
+		return
+	}
+	if strings.TrimSpace(publicKey) == "" {
+		publicKey = strings.TrimSpace(os.Getenv("PAYSTACK_PUBLIC_KEY"))
+	}
+	if strings.TrimSpace(secretKey) == "" {
+		secretKey = strings.TrimSpace(os.Getenv("PAYSTACK_SECRET_KEY"))
+	}
+	writeJSON(w, map[string]any{
+		"publicKey": publicKey, "secretKey": secretKey,
+		"configured": strings.TrimSpace(publicKey) != "" && strings.TrimSpace(secretKey) != "",
+	})
+}
+
+func (h *Apiconfig) SuperadminSavePaystackSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PublicKey string `json:"publicKey"`
+		SecretKey string `json:"secretKey"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	publicKey := strings.TrimSpace(req.PublicKey)
+	secretKey := strings.TrimSpace(req.SecretKey)
+	_, err := h.DBConn.ExecContext(r.Context(), `
+		INSERT INTO platform_settings(id, paystack_public_key, paystack_secret_key, updated_at)
+		VALUES(TRUE,$1,$2,NOW())
+		ON CONFLICT (id) DO UPDATE SET
+		       paystack_public_key=EXCLUDED.paystack_public_key,
+		       paystack_secret_key=EXCLUDED.paystack_secret_key,
+		       updated_at=NOW()`,
+		publicKey, secretKey)
+	if err != nil {
+		http.Error(w, "could not save Paystack settings", http.StatusInternalServerError)
+		return
+	}
+	h.audit(r, uuid.Nil, "platform.paystack.update", "platform_settings", "paystack", map[string]any{"hasPublicKey": publicKey != "", "hasSecretKey": secretKey != ""})
+	h.SuperadminGetPaystackSettings(w, r)
 }
 
 // ---------- Backups ----------

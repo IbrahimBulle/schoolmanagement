@@ -85,6 +85,7 @@ const navByRole = {
         ["Invoices", FiFileText],
         ["Payments", FiCreditCard],
         ["M-Pesa", FiCreditCard],
+        ["Paystack", FiCreditCard],
         ["Revenue", FiTrendingUp],
         ["Activity", FiShield],
         ["Backups", FiDatabase],

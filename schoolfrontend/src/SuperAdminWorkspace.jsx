@@ -65,6 +65,7 @@ export default function SuperAdminWorkspace({ page, onNotify, onNavigate }) {
     case "Invoices": return <InvoicesPage onNotify={onNotify} />;
     case "Payments": return <PaymentsPage onNotify={onNotify} />;
     case "M-Pesa": return <MpesaPage onNotify={onNotify} />;
+    case "Paystack": return <PaystackPage onNotify={onNotify} />;
     case "Revenue": return <RevenuePage />;
     case "Activity": return <ActivityPage />;
     case "Backups": return <BackupsPage onNotify={onNotify} />;
@@ -841,6 +842,63 @@ function MpesaPage({ onNotify }) {
         <div className="row-actions">
           <button className="button primary" disabled={busy}>{busy ? "Saving..." : "Save M-Pesa settings"}</button>
           <span className="status pending"><i />{settings.data?.configured ? "Platform M-Pesa is set up" : "Not set up yet"}</span>
+        </div>
+      </form>
+    </>
+  );
+}
+
+function PaystackPage({ onNotify }) {
+  const settings = useLoader("/superadmin/paystack-settings");
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!form && settings.data) {
+      setForm({
+        publicKey: settings.data.publicKey || "",
+        secretKey: settings.data.secretKey || "",
+      });
+    }
+  }, [settings.data, form]);
+
+  async function save(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await apiPut("/superadmin/paystack-settings", form);
+      setForm({
+        publicKey: saved?.publicKey || "",
+        secretKey: saved?.secretKey || "",
+      });
+      onNotify("Paystack settings saved");
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (settings.loading) return <div className="admin-loading">Loading Paystack settings...</div>;
+  if (settings.error) return <div className="admin-notice error">{settings.error}</div>;
+  if (!form) return null;
+  const configured = Boolean(form.publicKey.trim() && form.secretKey.trim());
+
+  return (
+    <>
+      <Heading eyebrow="PLATFORM PAYMENTS" title="Paystack settings" subtitle="Your Paystack public and secret keys. Schools use them to pay platform subscription invoices with Paystack." />
+      <form className="panel stack-form" style={{ padding: 24 }} onSubmit={save}>
+        <div className="form-grid">
+          <label className="admin-field">Public key<input value={form.publicKey} onChange={(event) => setForm({ ...form, publicKey: event.target.value })} placeholder="pk_test_... or pk_live_..." autoComplete="off" /></label>
+          <label className="admin-field">Secret key<input value={form.secretKey} onChange={(event) => setForm({ ...form, secretKey: event.target.value })} placeholder="sk_test_... or sk_live_..." autoComplete="off" /></label>
+        </div>
+        <p className="admin-help">Copy these keys from your Paystack dashboard under Settings, then API Keys, and Website. The secret key must stay private.</p>
+        {error && <div className="login-error">{error}</div>}
+        <div className="row-actions">
+          <button className="button primary" disabled={busy}>{busy ? "Saving..." : "Save Paystack settings"}</button>
+          <span className="status pending"><i />{configured ? "Platform Paystack is set up" : "Not set up yet"}</span>
         </div>
       </form>
     </>
