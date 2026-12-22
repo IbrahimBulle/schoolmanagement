@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   FiArchive, FiDatabase, FiDownload, FiPlus, FiRefreshCw, FiTrash2, FiUploadCloud, FiX,
 } from "react-icons/fi";
-import { apiDelete, apiDownload, apiGet, apiPost, apiPut } from "./api";
+import { apiDelete, apiDownload, apiGet, apiPost, apiPut, apiUpload } from "./api";
 import { formatKenyaDate, formatKenyaDateTime } from "./time";
 
 const money = (value) => `KES ${Number(value || 0).toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -695,23 +695,27 @@ function RevenuePage() {
       <div className="split-grid">
         <section className="panel">
           <div className="panel-title"><div><h3>Monthly revenue</h3><p>Last 12 months</p></div></div>
-          <table className="data-table">
-            <thead><tr><th>Month</th><th>Total</th></tr></thead>
-            <tbody>
-              {monthly.map((row) => <tr key={row.month}><td>{row.month}</td><td>{money(row.total)}</td></tr>)}
-              {!monthly.length && <tr><td colSpan={2}>No revenue yet.</td></tr>}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th>Month</th><th>Total</th></tr></thead>
+              <tbody>
+                {monthly.map((row) => <tr key={row.month}><td>{row.month}</td><td>{money(row.total)}</td></tr>)}
+                {!monthly.length && <tr><td colSpan={2}>No revenue yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
         </section>
         <section className="panel">
           <div className="panel-title"><div><h3>Revenue by school</h3><p>Collected and outstanding</p></div></div>
-          <table className="data-table">
-            <thead><tr><th>School</th><th>Collected</th><th>Outstanding</th></tr></thead>
-            <tbody>
-              {bySchool.map((row) => <tr key={row.schoolId}><td>{row.schoolName}<small>{row.code}</small></td><td>{money(row.collected)}</td><td>{money(row.outstanding)}</td></tr>)}
-              {!bySchool.length && <tr><td colSpan={3}>No schools yet.</td></tr>}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th>School</th><th>Collected</th><th>Outstanding</th></tr></thead>
+              <tbody>
+                {bySchool.map((row) => <tr key={row.schoolId}><td>{row.schoolName}<small>{row.code}</small></td><td>{money(row.collected)}</td><td>{money(row.outstanding)}</td></tr>)}
+                {!bySchool.length && <tr><td colSpan={3}>No schools yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
         </section>
       </div>
     </>
@@ -850,6 +854,9 @@ function BackupsPage({ onNotify }) {
   const [schoolId, setSchoolId] = useState("");
   const [busy, setBusy] = useState(false);
   const [restoringId, setRestoringId] = useState("");
+  const [restoreFile, setRestoreFile] = useState(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [fileInputKey, setFileInputKey] = useState(0);
   const list = Array.isArray(backups.data) ? backups.data : [];
   const schoolList = Array.isArray(schools.data) ? schools.data : [];
   const platformCount = list.filter((record) => record.scope === "platform").length;
@@ -889,6 +896,32 @@ function BackupsPage({ onNotify }) {
     }
   }
 
+  async function restoreFromFile() {
+    if (!restoreFile) {
+      onNotify("Choose a backup file first", "error");
+      return;
+    }
+    const isDump = restoreFile.name.toLowerCase().endsWith(".dump");
+    const message = isDump
+      ? "Restoring a .dump file replaces the ENTIRE platform database (all schools, users, payments, invoices). Continue?"
+      : "Restoring a .json file replaces all records for the school inside the file. Continue?";
+    if (!window.confirm(message)) return;
+    const form = new FormData();
+    form.append("file", restoreFile);
+    setRestoreBusy(true);
+    try {
+      await apiUpload("/superadmin/backups/restore-file", form);
+      onNotify("Backup file restored successfully");
+      setRestoreFile(null);
+      setFileInputKey((value) => value + 1);
+      backups.reload();
+    } catch (err) {
+      onNotify(errText(err), "error");
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
   async function restore(record) {
     const message = record.scope === "platform"
       ? "Restoring the platform backup replaces the ENTIRE platform database (all schools, users, payments, invoices). Continue?"
@@ -910,7 +943,7 @@ function BackupsPage({ onNotify }) {
 
   return (
     <>
-      <Heading eyebrow="PLATFORM TOOLS" title="Backups" subtitle="Create, download and restore platform or per-school backups." actions={<button className="button secondary" onClick={backups.reload}><FiRefreshCw /> Refresh</button>} />
+      <Heading eyebrow="PLATFORM TOOLS" title="Backups" subtitle="Create, download and restore platform or per-school backups. Keep up to 3 backups." actions={<button className="button secondary" onClick={backups.reload}><FiRefreshCw /> Refresh</button>} />
       {backups.error && <div className="admin-notice error">{backups.error}</div>}
       <div className="stat-grid backup-stats">
         <div className="stat-card"><span>Total backups</span><strong>{list.length}</strong><small>{list.length ? "Saved on the server" : "No backups yet"}</small></div>
@@ -954,8 +987,24 @@ function BackupsPage({ onNotify }) {
           ) : (
             <p className="backup-hint">This creates one full dump file for the whole platform.</p>
           )}
-          <button className="button primary" onClick={create} disabled={!canCreate}>
+          <button className="button primary" onClick={create} disabled={!canCreate || restoreBusy}>
             <FiUploadCloud /> {busy ? (restoringId ? "Restoring backup..." : "Creating backup...") : "Create backup"}
+          </button>
+        </div>
+      </section>
+      <section className="panel backup-restore-file">
+        <div className="panel-title">
+          <div>
+            <h3>Restore from a file</h3>
+            <p>Upload a backup you downloaded earlier. A .dump file restores the whole platform. A .json file restores the school inside the file.</p>
+          </div>
+        </div>
+        <div className="backup-file-row">
+          <label className="admin-field backup-file-field">Backup file (.dump or .json)
+            <input key={fileInputKey} type="file" accept=".dump,.json" onChange={(event) => setRestoreFile(event.target.files?.[0] || null)} />
+          </label>
+          <button className="button primary" onClick={restoreFromFile} disabled={!restoreFile || restoreBusy || busy}>
+            <FiUploadCloud /> {restoreBusy ? "Restoring file..." : "Restore file"}
           </button>
         </div>
       </section>
@@ -971,26 +1020,31 @@ function BackupsPage({ onNotify }) {
             <table className="data-table backup-table">
               <thead><tr><th>Created</th><th>Scope</th><th>School</th><th>File</th><th>Size</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
-                {list.map((record) => (
+                {list.map((record) => {
+                  const hasFile = record.status === "completed" && !String(record.filename || "").startsWith("restore-");
+                  return (
                   <tr key={record.id}>
-                    <td className="backup-date">{stamp(record.createdAt)}</td>
-                    <td><span className={`backup-badge ${record.scope}`}>{record.scope === "platform" ? "Platform" : "School"}</span></td>
-                    <td>{record.schoolName || "Entire platform"}</td>
-                    <td><span className="backup-file" title={record.filename}>{record.filename}</span></td>
-                    <td>{sizeText(record.sizeBytes)}</td>
-                    <td><span className={`status ${record.status === "completed" ? "active" : "pending"}`}><i />{record.status}</span>{record.error && <small>{record.error}</small>}</td>
-                    <td>
-                      <div className="row-actions">
-                        <button className="button secondary small" onClick={() => download(record)}><FiDownload /> Download</button>
-                        {record.status === "completed" && (
-                          <button className="button secondary small" disabled={busy} onClick={() => restore(record)}>
+                    <td className="backup-date" data-label="Created">{stamp(record.createdAt)}</td>
+                    <td data-label="Scope"><span className={`backup-badge ${record.scope}`}>{record.scope === "platform" ? "Platform" : "School"}</span></td>
+                    <td data-label="School">{record.schoolName || "Entire platform"}</td>
+                    <td data-label="File"><span className="backup-file" title={record.filename}>{record.filename}</span></td>
+                    <td data-label="Size">{sizeText(record.sizeBytes)}</td>
+                    <td data-label="Status"><span className={`status ${record.status === "completed" ? "active" : "pending"}`}><i />{record.status}</span>{record.error && <small>{record.error}</small>}</td>
+                    <td data-label="Actions">
+                      {hasFile ? (
+                        <div className="row-actions">
+                          <button className="button secondary small" onClick={() => download(record)}><FiDownload /> Download</button>
+                          <button className="button secondary small" disabled={busy || restoreBusy} onClick={() => restore(record)}>
                             {restoringId === record.id ? "Restoring..." : "Restore"}
                           </button>
-                        )}
-                      </div>
+                        </div>
+                      ) : (
+                        <span className="backup-no-file">No file</span>
+                      )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {!list.length && (
                   <tr><td colSpan={7}><div className="backup-empty">No backups yet. Create the first backup above.</div></td></tr>
                 )}

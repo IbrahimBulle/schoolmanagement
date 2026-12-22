@@ -286,6 +286,7 @@ func main() {
 	mux.Handle("POST /superadmin/backups", superadmin(apicfg.SuperadminCreateBackup))
 	mux.Handle("GET /superadmin/backups/{id}/download", superadmin(apicfg.SuperadminDownloadBackup))
 	mux.Handle("POST /superadmin/backups/{id}/restore", superadmin(apicfg.SuperadminRestoreBackup))
+	mux.Handle("POST /superadmin/backups/restore-file", superadmin(apicfg.SuperadminRestoreBackupFile))
 
 	port := os.Getenv("PORT")
 	if port == "" {

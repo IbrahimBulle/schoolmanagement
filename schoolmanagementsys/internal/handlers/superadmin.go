@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1294,6 +1296,7 @@ func (h *Apiconfig) SuperadminSaveMPesaSettings(w http.ResponseWriter, r *http.R
 // ---------- Backups ----------
 
 func (h *Apiconfig) SuperadminListBackups(w http.ResponseWriter, r *http.Request) {
+	h.pruneBackups(r.Context())
 	rows, err := h.DBConn.QueryContext(r.Context(), `
 		SELECT b.id, b.scope, b.school_id, COALESCE(s.name, ''), b.filename, b.size_bytes, b.status, b.error_message, b.created_at
 		FROM backup_records b LEFT JOIN schools s ON s.id=b.school_id
@@ -1423,6 +1426,84 @@ func (h *Apiconfig) SuperadminRestoreBackup(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	h.audit(r, uuid.Nil, "backup.restore", "backup", id.String(), map[string]any{"scope": rec.Scope, "schoolId": rec.SchoolID})
+	writeJSON(w, map[string]string{"message": "Backup restored successfully"})
+}
+
+// SuperadminRestoreBackupFile restores a backup from a file the superadmin
+// downloaded earlier. A .dump file restores the whole platform. A .json file
+// restores the school stored inside the file.
+func (h *Apiconfig) SuperadminRestoreBackupFile(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<20)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, "could not read the uploaded file", http.StatusBadRequest)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "choose a backup file to restore", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+	filename := strings.ToLower(filepath.Base(header.Filename))
+	scope := strings.ToLower(strings.TrimSpace(r.FormValue("scope")))
+	if scope == "" {
+		switch {
+		case strings.HasSuffix(filename, ".dump"):
+			scope = "platform"
+		case strings.HasSuffix(filename, ".json"):
+			scope = "school"
+		default:
+			http.Error(w, "file must be a .dump or .json backup", http.StatusBadRequest)
+			return
+		}
+	}
+	ctx := r.Context()
+	switch scope {
+	case "platform":
+		if !strings.HasSuffix(filename, ".dump") {
+			http.Error(w, "choose a .dump file for a platform restore", http.StatusBadRequest)
+			return
+		}
+		tmp, tmpErr := os.CreateTemp(backupDir(), "upload-*.dump")
+		if tmpErr != nil {
+			http.Error(w, "could not save the uploaded file", http.StatusInternalServerError)
+			return
+		}
+		tmpPath := tmp.Name()
+		defer os.Remove(tmpPath)
+		_, copyErr := io.Copy(tmp, file)
+		closeErr := tmp.Close()
+		if copyErr != nil || closeErr != nil {
+			http.Error(w, "could not save the uploaded file", http.StatusInternalServerError)
+			return
+		}
+		// End other database sessions so pg_restore can replace the schema.
+		_, _ = h.DBConn.ExecContext(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`)
+		if err := restorePlatformBackup(ctx, tmpPath); err != nil {
+			http.Error(w, "platform restore failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	case "school":
+		if !strings.HasSuffix(filename, ".json") {
+			http.Error(w, "choose a .json file for a school restore", http.StatusBadRequest)
+			return
+		}
+		var data schoolBackup
+		decoder := json.NewDecoder(file)
+		decoder.UseNumber()
+		if err := decoder.Decode(&data); err != nil {
+			http.Error(w, "backup file is not valid JSON", http.StatusBadRequest)
+			return
+		}
+		if err := h.restoreSchoolBackup(ctx, data, userID(r)); err != nil {
+			http.Error(w, "school restore failed: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	default:
+		http.Error(w, "scope must be platform or school", http.StatusBadRequest)
+		return
+	}
+	h.audit(r, uuid.Nil, "backup.restore_file", "backup", header.Filename, map[string]any{"scope": scope})
 	writeJSON(w, map[string]string{"message": "Backup restored successfully"})
 }
 

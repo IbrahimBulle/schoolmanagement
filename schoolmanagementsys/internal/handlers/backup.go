@@ -103,6 +103,52 @@ func (h *Apiconfig) insertBackupRecord(ctx context.Context, scope string, school
 	return id, err
 }
 
+// maxStoredBackups is the number of backup records kept on the server.
+const maxStoredBackups = 3
+
+// pruneBackups keeps only the newest backup records. Older records and their
+// files are deleted so the server stores at most 3 backups.
+func (h *Apiconfig) pruneBackups(ctx context.Context) {
+	rows, err := h.DBConn.QueryContext(ctx, `
+		SELECT id, filename FROM backup_records
+		WHERE filename NOT LIKE 'restore-%'
+		ORDER BY created_at DESC, id DESC OFFSET $1`, maxStoredBackups)
+	if err != nil {
+		log.Printf("prune backups: %v", err)
+		return
+	}
+	type oldBackup struct {
+		ID       uuid.UUID
+		Filename string
+	}
+	var old []oldBackup
+	for rows.Next() {
+		var item oldBackup
+		if scanErr := rows.Scan(&item.ID, &item.Filename); scanErr != nil {
+			log.Printf("prune backups scan: %v", scanErr)
+			continue
+		}
+		old = append(old, item)
+	}
+	_ = rows.Close()
+	for _, item := range old {
+		if _, execErr := h.DBConn.ExecContext(ctx, `DELETE FROM backup_records WHERE id=$1`, item.ID); execErr != nil {
+			log.Printf("prune backup record: %v", execErr)
+			continue
+		}
+		name := filepath.Base(strings.TrimSpace(item.Filename))
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			continue
+		}
+		var stillUsed int
+		if countErr := h.DBConn.QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_records WHERE filename=$1`, item.Filename).Scan(&stillUsed); countErr == nil && stillUsed == 0 {
+			if removeErr := os.Remove(filepath.Join(backupDir(), name)); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				log.Printf("prune backup file %s: %v", name, removeErr)
+			}
+		}
+	}
+}
+
 func (h *Apiconfig) createPlatformBackup(ctx context.Context, createdBy uuid.UUID) (uuid.UUID, error) {
 	filename := "platform-" + time.Now().In(kenyaTime).Format("20060102-150405") + ".dump"
 	path := filepath.Join(backupDir(), filename)
@@ -122,7 +168,11 @@ func (h *Apiconfig) createPlatformBackup(ctx context.Context, createdBy uuid.UUI
 	if statErr == nil {
 		size = info.Size()
 	}
-	return h.insertBackupRecord(ctx, "platform", uuid.Nil, filename, size, "completed", "", createdBy)
+	id, err := h.insertBackupRecord(ctx, "platform", uuid.Nil, filename, size, "completed", "", createdBy)
+	if err == nil {
+		h.pruneBackups(ctx)
+	}
+	return id, err
 }
 
 func (h *Apiconfig) exportSchoolData(ctx context.Context, schoolID uuid.UUID) (schoolBackup, error) {
@@ -235,6 +285,7 @@ func (h *Apiconfig) createSchoolBackup(ctx context.Context, schoolID, createdBy 
 	if err != nil {
 		return uuid.Nil, filename, err
 	}
+	h.pruneBackups(ctx)
 	return id, filename, nil
 }
 

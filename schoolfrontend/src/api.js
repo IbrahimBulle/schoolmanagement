@@ -20,7 +20,8 @@ async function executeRequest(path, options, method) {
   const headers = {
     ...(options.headers || {}),
   }
-  if (options.body !== undefined) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
+  if (options.body !== undefined && !isFormData) {
     headers['Content-Type'] = 'application/json'
   }
   if (method !== 'GET' && method !== 'HEAD') {
@@ -111,6 +112,10 @@ export function apiPut(path, body) {
 
 export function apiDelete(path) {
   return request(path, { method: 'DELETE' })
+}
+
+export function apiUpload(path, formData) {
+  return request(path, { method: 'POST', body: formData })
 }
 
 export async function apiDownload(path, filename) {

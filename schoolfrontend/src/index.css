@@ -40,7 +40,7 @@
 }
 body {
   margin: 0;
-  min-width: 360px;
+  min-width: 0;
   min-height: 100vh;
   font-weight: 700;
 }
@@ -4478,10 +4478,28 @@ select:focus-visible {
 .backup-badge.school { background: #edf4ef; color: #2f5147; }
 .backup-file { display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; color: #3a4742; }
 .backup-empty { padding: 18px 0; text-align: center; color: #6b7a72; }
+.backup-restore-file { margin-bottom: 22px; }
+.backup-file-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 16px 24px 22px; }
+.backup-file-field { flex: 1 1 320px; max-width: 560px; margin: 0; }
+.backup-file-field input { height: auto; padding: 8px 10px; }
+.backup-no-file { color: #87948d; font-size: 12px; }
 @media (max-width: 700px) {
   .backup-scope-grid { padding: 8px 16px 0; grid-template-columns: 1fr; }
-  .backup-create-footer { padding: 16px 16px 20px; }
-  .backup-create-footer .button { width: 100%; justify-content: center; }
+  .backup-create-footer, .backup-file-row { padding: 16px 16px 20px; }
+  .backup-create-footer .button, .backup-file-row .button { width: 100%; justify-content: center; }
+  .backup-school-field, .backup-file-field { flex: 1 1 100%; max-width: none; }
+  .backup-history .table-scroll { overflow-x: visible; }
+  .backup-table, .backup-table tbody, .backup-table tr, .backup-table td { display: block; width: 100%; }
+  .backup-table thead { display: none; }
+  .backup-table tr { border: 1px solid #e6ece8; border-radius: 10px; margin: 10px 12px; padding: 6px 12px; }
+  .backup-table td { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; height: auto; padding: 7px 0; border: 0; text-align: right; white-space: normal; }
+  .backup-table td:first-child { padding-left: 0; width: 100%; }
+  .backup-table td::before { content: attr(data-label); flex: none; color: #6b7a72; font-size: 11px; font-weight: 600; text-align: left; }
+  .backup-table td[colspan] { display: block; text-align: center; }
+  .backup-table td[colspan]::before { content: none; }
+  .backup-table .backup-file { max-width: 55vw; }
+  .backup-table .row-actions { justify-content: flex-end; }
+  .backup-table .row-actions .button { flex: 1 1 auto; }
 }
 .stat-card > span { display: block; color: #788281; font-size: 11px; font-weight: 600; }
 .stat-card > strong { display: block; font: 700 22px "Manrope", sans-serif; letter-spacing: -0.7px; margin-top: 8px; color: #27302e; overflow-wrap: anywhere; }
@@ -4589,5 +4607,306 @@ th:first-child, td:first-child { width: auto; padding-left: 16px; }
   .stat-grid { grid-template-columns: 1fr; }
   .stat-card { min-height: 0; }
   .modal, .super-modal { padding: 20px; }
+}
+
+/* ---------- Phone responsive fixes ---------- */
+.topbar-menu {
+  display: none;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  place-items: center;
+  border: 1px solid #dfe7e2;
+  border-radius: 9px;
+  background: #fff;
+  color: #173d30;
+  font-size: 20px;
+  line-height: 1;
+}
+
+@media (max-width: 700px) {
+  .topbar {
+    gap: 10px;
+  }
+  .topbar-menu {
+    display: grid;
+  }
+  .crumb {
+    display: none;
+  }
+  .app-shell.sidebar-closed .sidebar {
+    width: 252px;
+    transform: translateX(-100%);
+    visibility: hidden;
+  }
+  .app-shell.sidebar-closed .main-area {
+    margin-left: 0;
+  }
+  .app-shell.sidebar-open .sidebar {
+    width: min(280px, 84vw);
+    align-items: stretch;
+    padding: 18px 14px 10px;
+    z-index: 7;
+    visibility: visible;
+    transform: none;
+  }
+  .app-shell .main-area,
+  .app-shell .content {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .content {
+    padding: 16px 12px 0;
+  }
+  .topbar {
+    padding: 0 12px;
+  }
+  .top-actions {
+    gap: 10px;
+  }
+  .panel-title {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    padding: 16px 14px 10px;
+    gap: 10px;
+  }
+  .panel-title > div:first-child {
+    flex: 1 1 100%;
+  }
+  .panel > .button {
+    margin: 0 14px 16px;
+  }
+  .panel > .row-actions {
+    padding: 6px 14px 18px;
+  }
+  /* Results year and term selectors */
+  .results-filters {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .results-filters label {
+    width: 100%;
+    font-size: 12px;
+  }
+  .results-filters select {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 8px 10px;
+    font-size: 16px;
+  }
+  .results-filters .button {
+    width: 100%;
+    min-height: 44px;
+    font-size: 14px;
+    white-space: normal;
+  }
+  .results-table {
+    padding: 0 12px;
+    overflow-x: visible;
+  }
+  .result-header {
+    display: none;
+  }
+  .result-table-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    min-width: 0;
+    height: auto;
+    padding: 10px 0;
+    font-size: 12px;
+  }
+  .result-table-row > span:nth-child(1) {
+    flex: 1 1 100%;
+    font-weight: 600;
+    color: #35433a;
+  }
+  .result-table-row > span:nth-child(2) {
+    flex: 1 1 auto;
+    color: #7f8c85;
+  }
+  .result-table-row > span:nth-child(3),
+  .result-table-row > span:nth-child(4) {
+    display: inline;
+  }
+  /* Forms, filters and action controls */
+  .page-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .heading-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .heading-actions > * {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .heading-actions .button {
+    width: 100%;
+  }
+  .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .toolbar .admin-field {
+    width: 100%;
+    margin: 0;
+  }
+  .filter-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .filter-row .admin-field {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+  .filter-row .row-actions {
+    width: 100%;
+  }
+  .filter-row .row-actions .button {
+    flex: 1 1 100%;
+  }
+  .admin-field input,
+  .admin-field select,
+  .form-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .admin-field select,
+  .admin-field input:not([type="file"]):not([type="checkbox"]) {
+    width: 100%;
+  }
+  .form-grid,
+  .split-grid,
+  .setup-grid,
+  .admin-split,
+  .report-grid,
+  .class-card-grid,
+  .profile-layout {
+    grid-template-columns: 1fr;
+  }
+  .button {
+    min-height: 42px;
+    font-size: 14px;
+  }
+  .button.small {
+    min-height: 38px;
+    font-size: 13px;
+  }
+  .row-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .inline-actions {
+    flex-wrap: wrap;
+  }
+  .panel-title .button {
+    width: 100%;
+  }
+  .panel-title select {
+    width: 100%;
+    max-width: none;
+  }
+  .table-footer {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .table-footer > div {
+    flex-wrap: wrap;
+  }
+  .table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .admin-list > div {
+    min-height: 0;
+    padding: 10px 0;
+    flex-wrap: wrap;
+    height: auto;
+  }
+  .admin-list > div > span:first-child {
+    flex: 1 1 100%;
+  }
+  .assessment-row,
+  .simple-row {
+    height: auto;
+    min-height: 54px;
+    padding: 10px 0;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .assessment-row .simple-copy {
+    flex: 1 1 150px;
+  }
+  .fee-template-row {
+    height: auto;
+    padding: 10px 0;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .fee-template-row .fee-template-select {
+    flex: 1 1 100%;
+  }
+  .payment-history > div {
+    flex-wrap: wrap;
+  }
+  .panel > .field-label {
+    margin: 12px 14px 6px;
+  }
+  .panel > .form-input,
+  .panel > .teacher-roster-count {
+    width: calc(100% - 28px);
+    margin-left: 14px;
+    margin-right: 14px;
+  }
+  .grade-entry-form {
+    margin: 14px 14px 16px;
+  }
+  .grade-entry-form .button {
+    width: 100%;
+    justify-self: stretch;
+  }
+  .empty-state {
+    padding: 24px 12px;
+  }
+  .super-modal,
+  .modal {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    padding: 18px;
+    max-height: 92vh;
+  }
+  .stat-grid,
+  .stat-grid.three {
+    grid-template-columns: 1fr;
+  }
+  .stat-card {
+    padding: 16px;
+    min-height: 0;
+  }
+  .admin-notice {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 600px) {
+  .search-box {
+    display: none;
+  }
 }
 

@@ -353,6 +353,14 @@ function App() {
 
       <main className="main-area">
         <header className="topbar">
+          <button
+            className="topbar-menu"
+            type="button"
+            aria-label="Open navigation menu"
+            onClick={() => setSidebarOpen(true)}
+          >
+            <FiMenu />
+          </button>
           <div className="crumb">
             Workspace <span>/</span> <strong>{adminNeedsSetup ? "School setup" : page}</strong>
           </div>
