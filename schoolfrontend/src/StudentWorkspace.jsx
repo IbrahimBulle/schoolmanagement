@@ -331,10 +331,9 @@ export function StudentResults({ school }) {
         school,
         title: "Student result slip",
         subtitle: `${get(selectedTerm, "name", "Name")} ${get(selectedTerm, "year", "Year")} · ${get(portal.selected, "name") || "Student"}${get(portal.selected, "admissionNumber") ? ` · Admission ${get(portal.selected, "admissionNumber")}` : ""}`,
-        columns: ["Unit", "Term", "Score", "CBC level"],
+        columns: ["Unit", "Score", "CBC level"],
         rows: results.map((row) => [
           get(row, "unitName", "UnitName", "unit_name"),
-          `${get(selectedTerm, "name", "Name")} ${get(selectedTerm, "year", "Year")}`,
           `${get(row, "score", "Score")}%`,
           get(row, "gradeCode", "GradeCode", "grade_code") || "—",
         ]),
@@ -395,7 +394,7 @@ export function StudentResults({ school }) {
           </div>
           <div className="results-table">
             <div className="result-header">
-              <span>UNIT</span><span>TERM</span><span>SCORE</span><span>CBC LEVEL</span>
+              <span>UNIT</span><span>SCORE</span><span>CBC LEVEL</span>
             </div>
             {!selectedYear ? (
               <p className="empty-state">Choose a year and an exam term to view results.</p>
@@ -407,7 +406,6 @@ export function StudentResults({ school }) {
               results.map((row) => (
                 <div className="result-table-row" key={rowKey(row)}>
                   <span>{get(row, "unitName", "UnitName", "unit_name")}</span>
-                  <span>{get(selectedTerm, "name", "Name")} {get(selectedTerm, "year", "Year")}</span>
                   <span>{get(row, "score", "Score")}%</span>
                   <span>{get(row, "gradeCode", "GradeCode", "grade_code") || "—"}</span>
                 </div>
