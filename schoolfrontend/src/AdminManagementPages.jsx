@@ -128,8 +128,10 @@ export function GuardiansPage({ onNotify }) {
                       )) : <small>No children linked</small>}
                     </td>
                     <td><span className={`status ${guardian.active ? "active" : "pending"}`}><i />{guardian.active ? "active" : "inactive"}</span></td>
-                    <td className="row-actions">
-                      <button className="button secondary small" onClick={() => { setError(""); setDialog(guardian); }}>Edit children</button>
+                    <td>
+                      <div className="row-actions">
+                        <button className="button secondary small" onClick={() => { setError(""); setDialog(guardian); }}>Edit children</button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -275,9 +277,11 @@ export function UsersPage({ onNotify }) {
                     <td>{user.phoneNumber || "—"}</td>
                     <td><span className="tag">{user.role === "student" ? "student / parent" : user.role === "admin" ? "administrator" : user.role}</span></td>
                     <td><span className={`status ${user.active ? "active" : "pending"}`}><i />{user.active ? "active" : "inactive"}</span></td>
-                    <td className="row-actions">
-                      <button className="button secondary small" onClick={() => toggle(user)}>{user.active ? "Deactivate" : "Activate"}</button>
-                      <button className="button secondary small" onClick={() => resetPassword(user)}>Reset password</button>
+                    <td>
+                      <div className="row-actions">
+                        <button className="button secondary small" onClick={() => toggle(user)}>{user.active ? "Deactivate" : "Activate"}</button>
+                        <button className="button secondary small" onClick={() => resetPassword(user)}>Reset password</button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -537,13 +541,15 @@ export function PlatformBillingPage({ onNotify }) {
                     <td>KES {Number(invoice.balance || 0).toLocaleString("en-KE", { minimumFractionDigits: 2 })}</td>
                     <td>{invoice.dueDate || "—"}</td>
                     <td><span className={`status ${invoice.status === "paid" ? "active" : "pending"}`}><i />{invoice.status}</span></td>
-                    <td className="row-actions">
-                      {invoice.status === "pending" && Number(invoice.balance) > 0 && (
-                        <>
-                          <button className="button primary small" onClick={() => { setPayError(""); setPaying(invoice); }}>Pay with M-Pesa</button>
-                          <button className="button secondary small" onClick={() => { setPaystackError(""); setPaystackFor(invoice); }}>Pay with Paystack</button>
-                        </>
-                      )}
+                    <td>
+                      <div className="row-actions">
+                        {invoice.status === "pending" && Number(invoice.balance) > 0 && (
+                          <>
+                            <button className="button primary small" onClick={() => { setPayError(""); setPaying(invoice); }}>Pay with M-Pesa</button>
+                            <button className="button secondary small" onClick={() => { setPaystackError(""); setPaystackFor(invoice); }}>Pay with Paystack</button>
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

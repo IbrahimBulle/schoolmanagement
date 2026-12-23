@@ -217,11 +217,13 @@ function SchoolsPage({ onNotify }) {
                     <td>{school.students} students<small>{school.teachers} teachers · {school.admins} admins</small></td>
                     <td>{money(school.outstandingBalance)}</td>
                     <td><span className={`status ${school.status === "active" ? "active" : "pending"}`}><i />{school.status}</span></td>
-                    <td className="row-actions">
-                      <button className="button secondary small" onClick={() => { setError(""); setTarget(school); setDialog("edit"); }}>Edit</button>
-                      <button className="button secondary small" onClick={() => { setError(""); setTarget(school); setDialog("admin"); }}>Add admin</button>
-                      <button className="button secondary small" disabled={backingUp === school.id} onClick={() => quickBackup(school)}><FiDownload /> {backingUp === school.id ? "Backing up..." : "Backup"}</button>
-                      <button className="button secondary small" onClick={() => toggleStatus(school)}>{school.status === "active" ? "Suspend" : "Activate"}</button>
+                    <td>
+                      <div className="row-actions">
+                        <button className="button secondary small" onClick={() => { setError(""); setTarget(school); setDialog("edit"); }}>Edit</button>
+                        <button className="button secondary small" onClick={() => { setError(""); setTarget(school); setDialog("admin"); }}>Add admin</button>
+                        <button className="button secondary small" disabled={backingUp === school.id} onClick={() => quickBackup(school)}><FiDownload /> {backingUp === school.id ? "Backing up..." : "Backup"}</button>
+                        <button className="button secondary small" onClick={() => toggleStatus(school)}>{school.status === "active" ? "Suspend" : "Activate"}</button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -363,9 +365,11 @@ function AdminsPage({ onNotify }) {
                     <td>{admin.schoolName}</td>
                     <td><span className={`status ${admin.active ? "active" : "pending"}`}><i />{admin.active ? "active" : "inactive"}</span></td>
                     <td>{dateOnly(admin.createdAt)}</td>
-                    <td className="row-actions">
-                      <button className="button secondary small" onClick={() => toggle(admin)}>{admin.active ? "Deactivate" : "Activate"}</button>
-                      <button className="button secondary small" onClick={() => resetPassword(admin)}>Reset password</button>
+                    <td>
+                      <div className="row-actions">
+                        <button className="button secondary small" onClick={() => toggle(admin)}>{admin.active ? "Deactivate" : "Activate"}</button>
+                        <button className="button secondary small" onClick={() => resetPassword(admin)}>Reset password</button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -432,9 +436,11 @@ function PlansPage({ onNotify }) {
                     <td>{money(plan.price)}</td>
                     <td>{plan.billingCycle}</td>
                     <td><span className={`status ${plan.active ? "active" : "pending"}`}><i />{plan.active ? "active" : "inactive"}</span></td>
-                    <td className="row-actions">
-                      <button className="button secondary small" onClick={() => { setError(""); setDialog(plan); }}>Edit</button>
-                      <button className="button secondary small" onClick={() => remove(plan)}><FiTrash2 /> Delete</button>
+                    <td>
+                      <div className="row-actions">
+                        <button className="button secondary small" onClick={() => { setError(""); setDialog(plan); }}>Edit</button>
+                        <button className="button secondary small" onClick={() => remove(plan)}><FiTrash2 /> Delete</button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -528,8 +534,10 @@ function InvoicesPage({ onNotify }) {
                     <td>{money(invoice.balance)}</td>
                     <td>{invoice.dueDate || "—"}</td>
                     <td><span className={`status ${invoice.status === "paid" ? "active" : "pending"}`}><i />{invoice.status}</span></td>
-                    <td className="row-actions">
-                      {invoice.status === "pending" && <button className="button secondary small" onClick={() => voidInvoice(invoice)}>Void</button>}
+                    <td>
+                      <div className="row-actions">
+                        {invoice.status === "pending" && <button className="button secondary small" onClick={() => voidInvoice(invoice)}>Void</button>}
+                      </div>
                     </td>
                   </tr>
                 ))}
